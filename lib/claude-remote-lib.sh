@@ -964,13 +964,21 @@ cr_restart_same_sessions() {
 # the new summary are shown and the question repeats. On a final "j" CR_RESTART_SNAP
 # names the snapshot to execute with (the freshest one; an out-variable, because the
 # dialogue itself owns stdout) and 0 is returned. Otherwise no snapshot file is left
-# behind: 1 when declined, 2 when the fresh snapshot failed (its cause is printed).
+# behind: 1 when declined (also when no answer can be read, which it says), 2 when the
+# fresh snapshot failed (its cause is printed). CR_RESTART_PENDING follows the snapshot
+# it currently holds, for cr_restart_interactive's signal cleanup.
 cr_restart_confirm() {
   local snap=$1 fresh="" yn="" rc same
   CR_RESTART_SNAP=""
   cr_restart_summary "$snap"
   while :; do
-    read -r -p 'Anchor und Server jetzt neu starten? [j/N] ' yn || yn=""
+    if ! read -r -p 'Anchor und Server jetzt neu starten? [j/N] ' yn; then
+      # EOF (a closed or empty fd 0, e.g. --restart from a script): end the line and
+      # say why nothing happens, rather than stopping on the bare question.
+      echo
+      echo "Keine Antwort gelesen – es wurde nichts beendet."
+      yn=""
+    fi
     case "$yn" in
       j | J | y | Y) ;;
       *)
@@ -988,9 +996,8 @@ cr_restart_confirm() {
     cr_restart_same_sessions "$snap" "$fresh" && same=1
     rm -f "$snap"
     snap=$fresh
+    CR_RESTART_PENDING=$snap
     if [ "$same" -eq 1 ]; then
-      # SC2034: read by the caller (bin/claude-remote-pick), not in this file.
-      # shellcheck disable=SC2034
       CR_RESTART_SNAP=$snap
       return 0
     fi
@@ -1262,6 +1269,55 @@ cr_restart_execute() {
   eval "$int_trap"
   eval "$hup_trap"
   return "$rc"
+}
+
+# cr_restart_interactive: the restart as a user starts it, shared by the picker's
+# Ctrl-T/s and --restart in both bins: refuse inside the server it would restart,
+# snapshot, summary and [j/N] from fd 0, then cr_restart_execute. Everything after the
+# guard runs with TMUX unset (a tmux without -L/-S takes its socket from $TMUX, so a
+# caller inside a foreign tmux would otherwise snapshot and stop that one), and TMUX is
+# put back before returning. Returns 0 when every session came back, 1 when the user
+# declined (nothing was done and nothing printed needs reading), 2 for every other
+# ending, each of which prints its reason: refused, no snapshot, a failed or partial
+# restart. Until cr_restart_execute takes the snapshot over, INT, HUP and TERM remove
+# it (it lists session names, directories and arguments) before exiting, so a Ctrl-C
+# at the prompt or a dropped SSH channel leaves none behind; the caller's traps for
+# those signals are put back afterwards.
+cr_restart_interactive() {
+  if cr_restart_inside_server; then
+    echo "Neustart geht nicht aus einer Session dieses Servers – bitte aus einem normalen Terminal oder vom iPad starten."
+    return 2
+  fi
+  local had_tmux=${TMUX+1} saved_tmux=${TMUX-} traps rc=0
+  unset TMUX
+  traps="$(trap -p INT HUP TERM)"
+  CR_RESTART_PENDING=""
+  trap '_cr_restart_drop_pending; exit 130' INT
+  trap '_cr_restart_drop_pending; exit 129' HUP
+  trap '_cr_restart_drop_pending; exit 143' TERM
+  # No server, or no writable snapshot file: the function names which.
+  if CR_RESTART_PENDING="$(cr_restart_snapshot_file)"; then
+    cr_restart_confirm "$CR_RESTART_PENDING" || rc=$?
+  else
+    rc=2
+  fi
+  CR_RESTART_PENDING=""
+  trap - INT HUP TERM
+  eval "$traps"
+  case "$rc" in
+    0) cr_restart_execute "$CR_RESTART_SNAP" || rc=2 ;;
+    1) ;;
+    *) rc=2 ;;
+  esac
+  [ -z "$had_tmux" ] || export TMUX="$saved_tmux"
+  return "$rc"
+}
+
+# _cr_restart_drop_pending: the signal path of cr_restart_interactive. Removes the
+# snapshot the confirmation holds right now (CR_RESTART_PENDING, which
+# cr_restart_confirm moves along when it swaps in a fresh one).
+_cr_restart_drop_pending() {
+  if [ -n "${CR_RESTART_PENDING:-}" ]; then rm -f "$CR_RESTART_PENDING"; fi
 }
 
 # _cr_restart_agent_loaded: 0 iff launchctl knows the anchor LaunchAgent. Otherwise it

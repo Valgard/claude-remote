@@ -20,9 +20,27 @@ cr_ensure_utf8_locale
 usage() {
   cat >&2 <<'EOF'
 Usage: claude-remote [-l|--label LABEL] [--no-attach] [-- CLAUDE_ARGS...]
+       claude-remote --restart
 Launches claude inside a named, persistent tmux session and attaches.
+--restart restarts the tmux server and restores every session (asks first;
+exit status 0 all back, 1 declined or no answer, 2 refused or failed).
 EOF
 }
+
+# --restart: the picker's Ctrl-T/s without the menu (see cr_restart_interactive). Only
+# looked for before `--`, which hands the rest to claude, and it must stand alone:
+# after another option it would otherwise reach claude as an unknown flag.
+for arg in "$@"; do
+  [ "$arg" = "--" ] && break
+  [ "$arg" = "--restart" ] || continue
+  if [ "$#" -ne 1 ]; then
+    echo "claude-remote: --restart steht allein (ohne weitere Argumente)." >&2
+    exit 2
+  fi
+  rc=0
+  cr_restart_interactive || rc=$?
+  exit "$rc"
+done
 
 label=""
 attach=1

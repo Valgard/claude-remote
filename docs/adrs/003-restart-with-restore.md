@@ -58,3 +58,5 @@ Raw design spec (deleted in this commit per the spec→ADR distillation; retriev
 ```
 git show "$(git rev-list -1 HEAD -- docs/specs/2026-11-16-restart-server-design.md)^:docs/specs/2026-11-16-restart-server-design.md"
 ```
+
+Later addition, 2026-11-26: `claude-remote --restart` and `claude-remote-pick --restart` start the same restart without the menu, for a Mac terminal. All entry points share `cr_restart_interactive`; the decision above is unchanged.

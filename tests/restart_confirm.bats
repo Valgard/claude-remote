@@ -1,10 +1,11 @@
 #!/usr/bin/env bats
-# The confirm/abort path of a restart: the dialogue (cr_restart_confirm) and the
+# The confirm/abort path of a restart: the dialogue (cr_restart_confirm), the
 # picker's __RESTART__ case driven through the numbered menu (stdout is not a tty
-# under `run`). Every run stays on cr_setup's pins: an isolated tmux socket, and
+# under `run`), and cr_restart_interactive behind it, also reached through --restart
+# in both bins. Every run stays on cr_setup's pins: an isolated tmux socket, and
 # pgrep/launchctl replaced by recording stand-ins that print nothing, so even a
-# wrong branch can signal nobody and kickstart nothing. Each here-string ends in q,
-# and every read in the picker treats EOF as "no"/quit, so a run cannot hang.
+# wrong branch can signal nobody and kickstart nothing. Each picker here-string ends
+# in q, and every read treats EOF as "no"/quit, so a run cannot hang.
 load helpers
 
 setup() {
@@ -263,4 +264,182 @@ nothing_stopped() {
   run $CR_TMUX list-sessions
   [ "$status" -ne 0 ]
   [ -z "$(snapshots)" ]
+}
+
+# --- --restart: the same restart without the menu ---------------------------------
+# The picker's s/Ctrl-T and --restart in both bins all run cr_restart_interactive.
+
+@test "cr_restart_interactive: a decline returns 1 and puts TMUX back" {
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  pid=$(cr_make_session proj-1)
+  restorable "$pid" S1
+  server=$(cr_server_pid)
+  export TMUX="/other/sock,1,0"
+  local rc=0
+  cr_restart_interactive <<<'n' >"$BATS_TEST_TMPDIR/out" 2>&1 || rc=$?
+  [ "$rc" -eq 1 ]
+  [ "$TMUX" = "/other/sock,1,0" ]
+  unset TMUX
+  nothing_stopped "$server"
+  [ -z "$(snapshots)" ]
+}
+
+@test "cr_restart_interactive: a restart that fails after j returns 2, never the decline's 1" {
+  # The picker waits for Enter unless the status is 1, and cr_restart_execute can fail
+  # with 1 itself.
+  export CR_LAUNCHCTL="$(stub launchctl 'exit 1')"
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  pid=$(cr_make_session proj-1)
+  restorable "$pid" S1
+  server=$(cr_server_pid)
+  unset TMUX
+  local rc=0
+  cr_restart_interactive <<<'j' >"$BATS_TEST_TMPDIR/out" 2>&1 || rc=$?
+  [ "$rc" -eq 2 ]
+  grep -qF 'Neustart abgebrochen, es wurde nichts beendet.' "$BATS_TEST_TMPDIR/out"
+  nothing_stopped "$server"
+}
+
+@test "claude-remote-pick --restart: n shows the summary without a menu and stops nothing" {
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  pid=$(cr_make_session proj-1)
+  restorable "$pid" S1
+  server=$(cr_server_pid)
+  run env -u TMUX claude-remote-pick --restart <<<'n'
+  [ "$status" -eq 1 ]
+  grep -qF 'Anchor und tmux-Server werden neu gestartet.' <<<"$output"
+  [ "$(menu_reads)" -eq 0 ]
+  nothing_stopped "$server"
+  [ -z "$(snapshots)" ]
+}
+
+@test "claude-remote-pick --restart: without a server it says so, births none, exits 2" {
+  run env -u TMUX claude-remote-pick --restart <<<''
+  [ "$status" -eq 2 ]
+  grep -qF 'Kein tmux-Server läuft.' <<<"$output"
+  run $CR_TMUX list-sessions
+  [ "$status" -ne 0 ]
+  [ -z "$(snapshots)" ]
+}
+
+@test "claude-remote --restart: j restarts through the agent and shows the report" {
+  export FAKE_PS_LIVE=1
+  export CR_LAUNCHCTL="$(agent_stub "touch '$BATS_TEST_TMPDIR/launchctl.called'; $CR_TMUX new-session -d -s _cr_anchor")"
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  pid=$(cr_make_session proj-1)
+  restorable "$pid" S1
+  old=$(cr_server_pid)
+  run env -u TMUX claude-remote --restart <<<'j'
+  [ "$status" -eq 0 ]
+  grep -qF 'Wiederhergestellt: 1 von 1' <<<"$output"
+  [ "$(menu_reads)" -eq 0 ]
+  [ -e "$BATS_TEST_TMPDIR/launchctl.called" ]
+  [ "$(cr_server_pid)" != "$old" ]
+  $CR_TMUX has-session -t "=$CR_ANCHOR"
+  $CR_TMUX list-sessions -F '#{session_name}' | grep -q '^proj-[0-9]*$'
+}
+
+@test "claude-remote --restart: inside the server it would restart, it refuses and stops nothing" {
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  cr_make_session proj-1 >/dev/null
+  sock="$($CR_TMUX display-message -p '#{socket_path}')"
+  server=$(cr_server_pid)
+  run env TMUX="$sock,1,0" claude-remote --restart <<<''
+  [ "$status" -eq 2 ]
+  grep -qF 'Neustart geht nicht aus einer Session dieses Servers' <<<"$output"
+  nothing_stopped "$server"
+  [ -z "$(snapshots)" ]
+}
+
+@test "claude-remote --restart with further arguments refuses and starts nothing" {
+  # Otherwise `claude-remote -l x --restart` would hand --restart to claude itself.
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  cr_make_session proj-1 >/dev/null
+  server=$(cr_server_pid)
+  for args in "--restart -l x" "-l x --restart" "--no-attach --restart"; do
+    # shellcheck disable=SC2086 # the words are the arguments
+    run env -u TMUX claude-remote $args <<<''
+    [ "$status" -eq 2 ]
+    grep -qF -- '--restart steht allein' <<<"$output"
+  done
+  nothing_stopped "$server"
+  [ "$($CR_TMUX list-sessions -F '#{session_name}' | wc -l | tr -d ' ')" -eq 2 ]
+}
+
+@test "claude-remote: --restart after -- belongs to claude and restarts nothing" {
+  # Exported before the first tmux call: the stub inherits it through the server. No
+  # other claude stub runs, so only the new session writes the file.
+  export FAKE_CLAUDE_ARGV_FILE="$BATS_TEST_TMPDIR/argv"
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  server=$(cr_server_pid)
+  cd "$BATS_TEST_TMPDIR"
+  run env -u TMUX claude-remote --no-attach -l proj -- --restart
+  [ "$status" -eq 0 ]
+  cr_await 5 test -s "$FAKE_CLAUDE_ARGV_FILE"
+  [ "$(cat "$FAKE_CLAUDE_ARGV_FILE")" = "--restart" ]
+  [ "$(cr_server_pid)" = "$server" ]
+  [ ! -e "$BATS_TEST_TMPDIR/pgrep.called" ]
+  [ ! -e "$BATS_TEST_TMPDIR/launchctl.called" ]
+  [ "$($CR_TMUX list-sessions -F '#{session_name}' | grep -c '^proj-[0-9]*$')" -eq 1 ]
+}
+
+# The pause is probed with an r right after the answer: read by the menu (a refresh)
+# when nothing paused, swallowed by "Weiter mit Enter" when something did.
+@test "picker: a decline returns to the menu without a pause" {
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  pid=$(cr_make_session proj-1)
+  restorable "$pid" S1
+  server=$(cr_server_pid)
+  run env -u TMUX claude-remote-pick <<<$'s\nn\nr\nq'
+  [ "$status" -eq 0 ]
+  [ "$(menu_reads)" -eq 3 ]
+  nothing_stopped "$server"
+}
+
+@test "picker: a restart that fails after j pauses before the menu" {
+  export CR_LAUNCHCTL="$(stub launchctl 'exit 1')"
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  pid=$(cr_make_session proj-1)
+  restorable "$pid" S1
+  server=$(cr_server_pid)
+  run env -u TMUX claude-remote-pick <<<$'s\nj\nr\nq'
+  [ "$status" -eq 0 ]
+  grep -qF 'Neustart abgebrochen, es wurde nichts beendet.' <<<"$output"
+  [ "$(menu_reads)" -eq 2 ]
+  nothing_stopped "$server"
+}
+
+@test "--restart: with no answer to read it says so and stops nothing" {
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  pid=$(cr_make_session proj-1)
+  restorable "$pid" S1
+  server=$(cr_server_pid)
+  run env -u TMUX claude-remote --restart </dev/null
+  [ "$status" -eq 1 ]
+  grep -qF 'Keine Antwort gelesen – es wurde nichts beendet.' <<<"$output"
+  nothing_stopped "$server"
+  [ -z "$(snapshots)" ]
+}
+
+@test "--restart: a signal at the prompt leaves no snapshot behind" {
+  # TERM, not INT: a background job of a non-interactive shell ignores INT from the
+  # start, and a signal ignored at entry cannot be trapped. All three share a handler.
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  pid=$(cr_make_session proj-1)
+  restorable "$pid" S1
+  server=$(cr_server_pid)
+  local fifo="$BATS_TEST_TMPDIR/in" out="$BATS_TEST_TMPDIR/out" bg rc=0
+  mkfifo "$fifo"
+  env -u TMUX claude-remote-pick --restart <"$fifo" >"$out" 2>&1 &
+  bg=$!
+  exec 7>"$fifo" # an open writer keeps the prompt's read waiting
+  # read -p shows no prompt off a terminal, so the summary marks the waiting point.
+  cr_await 10 grep -qF 'Anchor und tmux-Server werden neu gestartet.' "$out"
+  [ -n "$(snapshots)" ]
+  kill -TERM "$bg"
+  wait "$bg" || rc=$?
+  exec 7>&-
+  [ "$rc" -eq 143 ]
+  [ -z "$(snapshots)" ]
+  nothing_stopped "$server"
 }

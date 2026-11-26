@@ -122,6 +122,7 @@ The picker opens immediately; select a session to attach.
 
 ```
 claude-remote [-l|--label LABEL] [--no-attach] [-- CLAUDE_ARGS...]
+claude-remote --restart
 ```
 
 Launches Claude Code in a fresh, named tmux session and attaches to it.
@@ -131,6 +132,7 @@ Launches Claude Code in a fresh, named tmux session and attaches to it.
 | `-l LABEL` / `--label LABEL` | Session name prefix. Defaults to the basename of `$PWD`. |
 | `--no-attach` | Create the session but do not attach (prints the session name). |
 | `--` | Everything after this is forwarded to `claude` as-is. |
+| `--restart` | Restart the tmux server and restore every session, as the picker's `Ctrl-T` does (see [Restarting the server](#restarting-the-server)). Stands alone; after `--` it is an argument for `claude`. |
 
 The session is named `<label>-<claude-pid>`. Each invocation always starts a **new** session — use the picker to re-attach to an existing one.
 
@@ -147,7 +149,7 @@ claude-remote -l myproject -- --verbose
 ### `claude-remote-pick`
 
 ```
-claude-remote-pick [--list]
+claude-remote-pick [--list | --restart]
 ```
 
 Lists running Claude sessions and lets you attach to one.
@@ -155,15 +157,18 @@ Lists running Claude sessions and lets you attach to one.
 When a session ends (you quit Claude, or it exits), the few lines Claude prints on its way out — e.g. the session id for `claude --resume` — are shown to you instead of a bare tmux `[exited]`. In the picker you press a key to dismiss them and return to the menu; with the direct `claude-remote` wrapper they simply remain in your scrollback.
 
 - `--list` — prints the menu non-interactively (one `session<TAB>display` line per session) and exits. Useful for scripting or debugging. The non-attachable footnote, if any, is written to stderr (not stdout).
+- `--restart` — restarts the tmux server without showing the menu (see [Restarting the server](#restarting-the-server)).
 - Without flags — interactive picker. If `fzf` is installed and the picker runs on a terminal, sessions are chosen via fuzzy search (Enter attaches, `Ctrl-X` ends the highlighted session, `Ctrl-R` refreshes the list, `Ctrl-T` restarts the tmux server, `ESC` quits); otherwise a numbered menu is shown (select a number to attach, `k<n>` ends session `n`, `r` refreshes, `s` restarts the tmux server, `q` quits). Ending a session asks for confirmation first (`beenden? [j/N]`, default No) and then runs `tmux kill-session` on it. Either way, a `＋ neue Session` entry starts a new session (prompts for a directory). At that prompt you can type a bare project name (no `/`, no leading `~`) and it resolves to a directory under `$CR_NEW_DIR` (default `~/Projects`) — so `myproject` means `~/Projects/myproject`, sparing you the awkward `~`/long-absolute-path typing on a remote keyboard; if it doesn't exist yet you're asked whether to create it (`Anlegen? [j/N]`). An empty input uses `$CR_NEW_DIR` itself, and explicit paths (`~/…`, `$HOME/…`, `/abs`) are taken as typed. Refreshing re-queries `abtop`/`tmux` so newly started or exited sessions show up without leaving the picker.
 
 #### Restarting the server
 
 Use `Ctrl-T` (numbered menu: `s`) when a long-running tmux server has been locked out by macOS — typically `Operation not permitted` on network volumes inside sessions, while `command claude` in a plain terminal still works. A fresh anchor instance and a fresh server do not inherit the lock-out; the existing Local Network permission stays as it is.
 
-After a confirmation (`[j/N]`, default No) the picker replaces the anchor app instance and the tmux server, then restores every Claude session with `--resume <id>` in its original start directory. Before the restart, the confirmation lists sessions that are mid-turn (their current turn will be lost), sessions that last worked in a different directory than their start directory (they restart in the start directory and may need to move back, e.g. into a git worktree), and sessions that cannot be restored, with the reason. A session started with a flag that restricts it (`--disallowedTools`, `--tools`, `--settings`, `--strict-mcp-config`, `--permission-prompt-tool`) is one of them: only an allowlist of flags is carried over, and restored without such a flag it would run with fewer restrictions than before. `--allowedTools` is not such a flag, since it only pre-approves tools: it is dropped and listed, and the restored session simply asks again. If sessions were started or ended, or became unrestorable, while you read it, the picker says so, shows the updated list and asks again. A server that holds no session at all is restarted too (the confirmation says `Keine Sessions – nur Anchor und tmux-Server werden neu gestartet.`), because replacing the anchor instance is the cure and a plain `tmux kill-server` is not: the old instance would start the server again in the same state. The confirmation and the report name each session as `<title> (<tmux name>)`, e.g. `gokeepasslib_issue (Projects-48497)`, or by its tmux name alone when it has no title. That title comes only from sources tied to that exact session (its own terminal title, else the transcript of its exact session id), never from `abtop`'s guess, so two sessions in the same directory cannot swap names.
+From a Mac terminal, `claude-remote --restart` or `claude-remote-pick --restart` does the same without the menu: the same confirmation, the same restart. It exits 0 when every session came back, 1 when you declined or no answer could be read (nothing was done), and 2 for every other ending (refused, no snapshot, a failed or incomplete restart), whose reason it prints. Interrupting it at the question (Ctrl-C, a dropped SSH connection) removes the snapshot it had taken. The forced command set up for the iPad key runs the picker without arguments, so there it is `Ctrl-T`.
 
-Before anything is stopped, the picker checks that the anchor LaunchAgent is loaded (it is what starts the new server) and refuses otherwise, with nothing stopped. It then prints the snapshot file, the command that restores from it and the report file (`<snapshot>.report`), then one line per step (stopping, waiting for the new server, restoring). From then on until the report it ignores Ctrl-C and the hang-up signal of a dropped SSH connection, so the restore runs to its end.
+After a confirmation (`[j/N]`, default No) the restart replaces the anchor app instance and the tmux server, then restores every Claude session with `--resume <id>` in its original start directory. Before the restart, the confirmation lists sessions that are mid-turn (their current turn will be lost), sessions that last worked in a different directory than their start directory (they restart in the start directory and may need to move back, e.g. into a git worktree), and sessions that cannot be restored, with the reason. A session started with a flag that restricts it (`--disallowedTools`, `--tools`, `--settings`, `--strict-mcp-config`, `--permission-prompt-tool`) is one of them: only an allowlist of flags is carried over, and restored without such a flag it would run with fewer restrictions than before. `--allowedTools` is not such a flag, since it only pre-approves tools: it is dropped and listed, and the restored session simply asks again. If sessions were started or ended, or became unrestorable, while you read it, the restart says so, shows the updated list and asks again. A server that holds no session at all is restarted too (the confirmation says `Keine Sessions – nur Anchor und tmux-Server werden neu gestartet.`), because replacing the anchor instance is the cure and a plain `tmux kill-server` is not: the old instance would start the server again in the same state. The confirmation and the report name each session as `<title> (<tmux name>)`, e.g. `gokeepasslib_issue (Projects-48497)`, or by its tmux name alone when it has no title. That title comes only from sources tied to that exact session (its own terminal title, else the transcript of its exact session id), never from `abtop`'s guess, so two sessions in the same directory cannot swap names.
+
+Before anything is stopped, the restart checks that the anchor LaunchAgent is loaded (it is what starts the new server) and refuses otherwise, with nothing stopped. It then prints the snapshot file, the command that restores from it and the report file (`<snapshot>.report`), then one line per step (stopping, waiting for the new server, restoring). From then on until the report it ignores Ctrl-C and the hang-up signal of a dropped SSH connection, so the restore runs to its end.
 
 After the restart, the report lists:
 

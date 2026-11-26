@@ -26,7 +26,7 @@ fi
 # --restore <file>: relaunch the sessions of a restart snapshot into the running anchor
 # server (the retry path after a restart whose restore step did not finish). `=` makes
 # the anchor match exact; plain -t would also accept a session merely prefixed by it.
-# TMUX unset, as in the picker's restart: a tmux without -L/-S would otherwise check and
+# TMUX unset, as in cr_restart_interactive: a tmux without -L/-S would otherwise check and
 # launch into whatever server this shell runs in instead of the claude-remote one.
 if [ "${1:-}" = "--restore" ]; then
   unset TMUX
@@ -37,6 +37,15 @@ if [ "${1:-}" = "--restore" ]; then
   fi
   cr_restore_sessions "${2:?--restore braucht eine Snapshot-Datei}"
   exit $?
+fi
+
+# --restart: the picker's Ctrl-T/s without the menu, for a Mac terminal (the forced
+# command the iPad key runs passes no arguments). Exit status as cr_restart_interactive:
+# 0 all back, 1 declined, 2 anything else.
+if [ "${1:-}" = "--restart" ]; then
+  rc=0
+  cr_restart_interactive || rc=$?
+  exit "$rc"
 fi
 
 # --ensure-anchor: create the hidden holding session that keeps the tmux server
@@ -141,36 +150,12 @@ while true; do
       esac
       ;;
     __RESTART__)
-      # Restart anchor + tmux server and restore every Claude session. All reads
-      # come from fd 0 like the kill confirm. The snapshot is written BEFORE
-      # anything is stopped and removed again when the user declines. Every message
-      # that ends this case pauses: fzf's alternate-screen redraw would wipe it.
-      if cr_restart_inside_server; then
-        echo "Neustart geht nicht aus einer Session dieses Servers – bitte aus einem normalen Terminal oder vom iPad starten."
-        read -r -p 'Weiter mit Enter ' _ || true
-        continue
-      fi
-      # The guard asked the server $CR_TMUX reaches with TMUX removed. A tmux without
-      # -L/-S takes its socket from $TMUX when that is set, so everything below runs
-      # with TMUX unset: snapshot, stop, agent and restore then all address that same
-      # server, never a foreign one this picker happens to run in. Put back afterwards,
-      # the menu and attach keep the caller's environment.
-      restart_tmux=${TMUX-} restart_had_tmux=${TMUX+1}
-      unset TMUX
+      # Restart anchor + tmux server and restore every Claude session, as --restart
+      # does (see cr_restart_interactive). A decline (1) ends silently; every other
+      # ending left a message, which fzf's alternate-screen redraw would wipe.
       rc=0
-      # No server, or no writable snapshot file: the function names which.
-      if snap="$(cr_restart_snapshot_file)"; then
-        # Summary, [j/N], and a re-check against a fresh snapshot after "j".
-        cr_restart_confirm "$snap" || rc=$?
-      else
-        rc=2
-      fi
-      case "$rc" in
-        0) cr_restart_execute "$CR_RESTART_SNAP" ;;
-      esac
-      # A decline (1) ends silently; everything else left a message to read.
+      cr_restart_interactive || rc=$?
       [ "$rc" -eq 1 ] || read -r -p 'Weiter mit Enter ' _ || true
-      [ -z "$restart_had_tmux" ] || export TMUX="$restart_tmux"
       ;;
     *)
       # Re-attach to a running session: arm capture (it may predate this feature
