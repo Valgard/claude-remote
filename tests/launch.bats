@@ -1,4 +1,5 @@
 load helpers
+bats_require_minimum_version 1.5.0 # run --separate-stderr
 
 setup() { cr_setup; }
 teardown() { cr_teardown; }
@@ -244,4 +245,45 @@ EOF
   [[ "$output" != *_direnv_hook* ]]
   [[ "$output" != *claude-remote:* ]]
   [ "$(cr_direnv_option)" = ok ]
+}
+
+# A shell whose directory was deleted or replaced under it still shows the old path in
+# its prompt and $PWD, but getcwd() fails, and a running tmux server would start the
+# session in $HOME. The launch must refuse, on stderr (the restore reads cr_launch's
+# stdout as the session name), and name the way back in when there is one. A session
+# made first keeps a server up, so "no new session" is measured against a live one.
+@test "claude-remote refuses to launch from a deleted directory" {
+  cr_make_session s >/dev/null
+  local d="$BATS_TEST_TMPDIR/gone"
+  mkdir "$d"
+  cd "$d"
+  rmdir "$d"
+  run --separate-stderr claude-remote --no-attach -l proj
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  grep -qF "lässt sich nicht bestimmen" <<<"$stderr"
+  grep -qF "In ein vorhandenes Verzeichnis wechseln" <<<"$stderr"
+  # Leave the gone directory, or the tmux client below cannot report its own.
+  cd "$BATS_TEST_TMPDIR"
+  [ "$(${CR_TMUX} list-sessions -F '#{session_name}')" = s ]
+}
+
+@test "cr_launch refuses a directory replaced under the shell and names the cd back in" {
+  # The real case: the old folder was renamed away and removed and a new one took its
+  # name, so $PWD exists again. The space and the quote check the hint's quoting.
+  cr_make_session s >/dev/null
+  local d="$BATS_TEST_TMPDIR/fe ist\"x"
+  mkdir "$d"
+  cd "$d"
+  mv "$d" "$d.old"
+  rmdir "$d.old"
+  mkdir "$d"
+  [ -d "$PWD" ]
+  source "${REPO_ROOT}/lib/claude-remote-lib.sh"
+  run --separate-stderr cr_launch proj 0 0 --
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  grep -qF "cd $(printf '%q' "$d")" <<<"$stderr"
+  cd "$BATS_TEST_TMPDIR"
+  [ "$(${CR_TMUX} list-sessions -F '#{session_name}')" = s ]
 }

@@ -247,10 +247,26 @@ CR_PANE_SCRIPT='() {
 # the session name. Shared by the wrapper and the picker's new-session path.
 # The attach is NOT exec'd (see cr_attach), so the caller regains control to
 # drain Claude's post-exit output instead of just "[exited]".
+# Refuses (status 1, nothing started, message on stderr) when getcwd() fails,
+# typically because the shell's directory was deleted or replaced under it: the
+# prompt and $PWD still show the old path, but a running tmux server then starts
+# the session in $HOME without a word. /bin/pwd -P calls getcwd() as tmux does;
+# bash's builtin pwd -P accepts a replaced directory whose name exists again.
 cr_launch() {
   local name="$1" attach="$2" wait="$3"
   shift 3
   [ "${1-}" = "--" ] && shift
+  local why
+  if ! why="$(/bin/pwd -P 2>&1 >/dev/null)"; then
+    echo "claude-remote: Das aktuelle Verzeichnis lässt sich nicht bestimmen${why:+ ($why)}." >&2
+    echo "             Meist wurde es gelöscht oder ersetzt, während die Shell darin stand." >&2
+    if [ -n "${PWD:-}" ] && [ -d "$PWD" ]; then
+      echo "             Neu hineinwechseln und erneut starten: cd $(printf '%q' "$PWD")" >&2
+    else
+      echo "             In ein vorhandenes Verzeichnis wechseln und erneut starten." >&2
+    fi
+    return 1
+  fi
   local tmp pid final hold=0
   tmp="${name}-tmp-$$"
   if [ "${CR_LOGIN_SHELL:-1}" = 1 ]; then

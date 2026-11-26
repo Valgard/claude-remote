@@ -134,6 +134,8 @@ Launches Claude Code in a fresh, named tmux session and attaches to it.
 
 The session is named `<label>-<claude-pid>`. Each invocation always starts a **new** session — use the picker to re-attach to an existing one.
 
+The session starts in the current directory. If that directory was deleted or replaced while your shell sat in it (the prompt still shows its path), `claude-remote` starts nothing and says why, with the `cd` back in when a directory of that name exists again. Otherwise tmux would quietly start the session in your home folder.
+
 **Example:**
 
 ```bash
