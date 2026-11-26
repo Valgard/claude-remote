@@ -69,6 +69,41 @@ if [ "${1:-}" = "--supervise-anchor" ]; then
   exit 0 # unreachable; mirrors --ensure-anchor, guards against future fall-through
 fi
 
+# --attach <name> / -a <name>: attach straight to the running session the picker shows
+# as <name> (or whose tmux name is <name>) and return to the shell on detach, as the
+# wrapper does (wait=0: no pause, the post-exit output stays in the scrollback), with
+# tmux attach's own exit status. Several candidates, or only partial ones, open the
+# picker below on just those candidates. Nothing found ends with the way to start an
+# ended session again — with abtop; without it the picker opens on every session (see
+# cr_attach_lookup). A Mac-terminal entry: the iPad key's forced command passes no
+# arguments.
+pick_only=""
+if [ "${1:-}" = "--attach" ] || [ "${1:-}" = "-a" ]; then
+  if [ -z "${2:-}" ]; then
+    echo "--attach braucht einen Session-Namen" >&2
+    exit 1
+  fi
+  verdict="$(cr_attach_lookup "$2")"
+  case "$verdict" in
+    exact$'\t'*)
+      cr_reap_exit_files
+      cr_reattach "${verdict#*$'\t'}" 0
+      exit $?
+      ;;
+    none)
+      printf 'Keine laufende Session „%s“.\n' "$2" >&2
+      printf 'Ist sie beendet, setzt du sie im Projektverzeichnis fort mit: claude-remote -- --resume %s\n' \
+        "$(cr_shell_quote "$2")" >&2
+      exit 1
+      ;;
+    *)
+      # "ambiguous", tab-separated candidates after it; none listed means the whole list.
+      pick_only="${verdict#ambiguous}"
+      pick_only="${pick_only#$'\t'}"
+      ;;
+  esac
+fi
+
 # Interactive loop: render menu, read a choice, attach (no exec → return here on detach).
 # Uses fzf when available and stdout is a terminal; otherwise a numbered menu.
 # Interactive output goes to a terminal, so colourise (fzf gets --ansi; the numbered
@@ -80,6 +115,13 @@ while true; do
   cr_reap_exit_files
   tmpd="$(mktemp -d)"
   cr_menu_lines >"${tmpd}/menu" 2>"${tmpd}/foot" || true
+  # An undecided --attach narrows the first draw to its candidates. Should none of them
+  # be listed any more (ended meanwhile), the whole list shows rather than an empty one.
+  if [ -n "$pick_only" ] && cr_filter_menu "$pick_only" <"${tmpd}/menu" >"${tmpd}/only" &&
+    [ -s "${tmpd}/only" ]; then
+    mv "${tmpd}/only" "${tmpd}/menu"
+  fi
+  pick_only=""
   menu=()
   while IFS= read -r line; do [ -n "$line" ] && menu+=("$line"); done <"${tmpd}/menu"
   footnote=""

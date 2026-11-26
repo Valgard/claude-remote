@@ -295,7 +295,9 @@ cr_launch() {
   $CR_TMUX set-option -t "$final" status off 2>/dev/null || true
   cr_configure_exit_capture "$final"
   if [ "$attach" -eq 1 ]; then
-    cr_attach_and_drain "$final" "$wait"
+    # The attach's status is not the launch's: the session exists either way, and the
+    # wrapper's `set -e` must not end on a refused attach.
+    cr_attach_and_drain "$final" "$wait" || true
     return 0
   fi
   printf '%s\n' "$final"
@@ -373,7 +375,7 @@ cr_drain_exit_output() {
 # files must be cleaned up here. A file older than the grace belongs to a session
 # that died long ago — the file is written at death and read by all attached
 # clients within ~a second — so removing it is safe and never races a reader.
-# Called at the picker loop top and once by the wrapper.
+# Called at the picker loop top, once by the wrapper and once by `--attach`.
 cr_reap_exit_files() {
   local dir
   dir="$(cr_exit_dir)"
@@ -419,15 +421,19 @@ cr_attach() {
 }
 
 # cr_attach_and_drain <session> <wait:0|1>: attach, then surface whatever Claude
-# printed after leaving its TUI (cr_drain_exit_output). With wait=1 (the picker)
-# pause for a keypress so that output survives the picker's next full-screen
-# redraw (fzf uses the alternate screen); the wrapper passes wait=0 — its output
-# just stays in the scrollback above the shell prompt. The prompt goes to stderr
-# and the read tolerates EOF, so piped/test stdin never hangs. `|| true` on the
-# attach keeps a failed/ended attach from tripping the wrapper's `set -e`.
+# printed after leaving its TUI (cr_drain_exit_output). Callers returning to the
+# picker's menu pass wait=1: pause for a keypress so that output survives the next
+# full-screen redraw (fzf uses the alternate screen). Callers returning to a shell
+# prompt (the wrapper, `claude-remote-pick --attach`) pass wait=0 — the output just
+# stays in the scrollback above the prompt. The prompt goes to stderr
+# and the read tolerates EOF, so piped/test stdin never hangs. Returns the attach's own
+# status, after the drain: tmux attach returns 0 on a detach and when the session ends
+# or is killed while attached, 1 when it cannot attach (no such session, or nested
+# inside a tmux client). `--attach` exits with it; cr_launch discards it, so a refused
+# attach cannot trip the wrapper's `set -e`.
 cr_attach_and_drain() {
-  local session="$1" wait="$2"
-  cr_attach "$session" || true
+  local session="$1" wait="$2" rc=0
+  cr_attach "$session" || rc=$?
   if cr_drain_exit_output "$session" && [ "$wait" -eq 1 ]; then
     printf 'Weiter mit Enter … ' >&2
     # Read the keypress from the controlling terminal, NOT fd 0. In the picker
@@ -440,6 +446,7 @@ cr_attach_and_drain() {
       read -r _ || true
     fi
   fi
+  return "$rc"
 }
 
 # cr_reattach <session> <wait:0|1>: arm capture on an already-running session
@@ -529,7 +536,8 @@ cr_anchor_app_needs_build() {
 # server's namespace anyway, and must never disturb a server we didn't birth (e.g. the
 # user's existing sessions). This also makes the LaunchAgent safe to load at any time:
 # with sessions already up it does nothing, and takes effect at the next clean login.
-# The holding session is hidden from the picker (see cr_menu_lines).
+# The holding session is hidden from the picker and from --attach: abtop never reports
+# it, and the abtop-less list drops it (cr_plain_session_lines).
 cr_ensure_anchor() {
   # shellcheck disable=SC2086
   $CR_TMUX list-sessions >/dev/null 2>&1 && return 0
@@ -1672,21 +1680,34 @@ cr_pane_title_for_row() {
   cr_pane_title_clean "${hit%%$'\n'*}"
 }
 
+# The awk function dispname(): the name a session is shown AND found by, for the
+# current resolved S row — the session title (col 10), else abtop's project (col 4),
+# else the tmux name (col 2) minus its -<pid> suffix (col 3). One definition, spliced
+# in front of cr_format_rows (which ellipsises it) and cr_session_names (which keeps
+# it whole for --attach), so what the picker shows (before the ellipsis) is what
+# --attach matches. Col 4 is abtop's *live* project, so a session running in a git
+# worktree shows the worktree rather than the directory it was launched from.
+# SC2016: $2…$10 are awk fields, not shell expansions.
+# shellcheck disable=SC2016
+CR_NAME_AWK='
+function dispname(   n) {
+  n = $10
+  if (n == "") n = $4
+  if (n == "") { n = $2; sub("-" $3 "$", "", n) }
+  return n
+}
+'
+
 # cr_format_rows: stdin = cr_join output; stdout = one display line per S row,
 # TAB-separated as: <session>\t<human-text>. The session (col 1) is the attach key.
-# Display: <glyph> <name #pid> <ctx%> <model> <task>. The name follows a preference
-# chain, most specific first: the resolved session title (col 10 — the pane's own
-# title if it has a usable one, else the transcript's; see cr_resolve_titles, which
-# owns the column and its tiers), else abtop's project (col 4) — a *live* value, so
-# a session running in a git worktree shows the worktree rather than the directory it
-# happened to be launched from — else the tmux session name with its -<pid> suffix
-# stripped (which is also what the abtop-less path in cr_menu_lines feeds in). Note
-# that this makes a -l label invisible here — the label lives on in the session name,
-# which stays the attach key in column 1. When CR_COLOR=1
+# Display: <glyph> <name #pid> <ctx%> <model> <task>. The name is dispname()
+# (CR_NAME_AWK, shared with cr_session_names), ellipsised to 38 columns; its col 10
+# is owned by cr_resolve_titles. A -l label is invisible here — it lives on in the
+# session name, which stays the attach key in column 1. When CR_COLOR=1
 # the glyph and ctx% are ANSI-coloured and the pid is dimmed; otherwise plain.
 # Padding is computed on visible length so colours don't break column alignment.
 cr_format_rows() {
-  awk -F'\t' -v color="${CR_COLOR:-0}" '
+  awk -F'\t' -v color="${CR_COLOR:-0}" "$CR_NAME_AWK"'
     function shortmodel(m) {
       if (m ~ /opus/) return "opus"
       if (m ~ /sonnet/) return "sonnet"
@@ -1731,10 +1752,7 @@ cr_format_rows() {
       s_session[n] = $2; s_pid[n] = $3; s_status[n] = $5; s_ctx[n] = $6 + 0
       s_model[n] = shortmodel($7)
       s_task[n] = vistrunc($8, 24)
-      name = $10                                     # resolved session title, if any
-      if (name == "") name = $4                      # else abtop project
-      if (name == "") { name = $2; sub("-" $3 "$", "", name) }   # else tmux name
-      s_name[n] = vistrunc(name, 38)
+      s_name[n] = vistrunc(dispname(), 38)
       w = vislen(s_name[n]) + 2 + length($3)   # "<name> #<pid>", pid is ASCII
       if (w > width) width = w
     }
@@ -1770,25 +1788,119 @@ cr_footnote() {
   }'
 }
 
+# cr_session_names: stdin = cr_resolve_titles output; stdout = "<session>\t<name>" per
+# S row, <name> being dispname() in full — the display ellipsises it, --attach must not.
+cr_session_names() {
+  awk -F'\t' "$CR_NAME_AWK"'$1 == "S" { print $2 "\t" dispname() }'
+}
+
+# cr_find_session <name>: stdin = "<session>\t<name>" lines (cr_session_names, or the
+# plain fallback list); prints the verdict --attach acts on:
+#   exact<TAB><session>          exactly one row whose name or tmux name IS <name>
+#   ambiguous<TAB><session>…     the candidates the picker opens on: the rows that are
+#                                exactly <name> when several are, else every row whose
+#                                name or tmux name contains <name> regardless of case
+#   none                         no row contains <name>
+# A lone partial match is "ambiguous" on purpose, never an attach: one more Enter in
+# the picker costs less than landing in the wrong session. <name> reaches awk through
+# ENVIRON, not -v, because -v expands escapes ("a\bc" would compare as a backspace);
+# the `""` makes it a string, without which awk compares number-like values as numbers
+# (1e3 would equal 1000). index() matches literally, so a "." or "*" in it is no
+# pattern either. tolower follows the locale: under the UTF-8 one the bins pin it folds
+# umlauts too, under C only ASCII.
+cr_find_session() {
+  CR_FIND_NAME="$1" awk -F'\t' '
+    BEGIN { q = ENVIRON["CR_FIND_NAME"] ""; lq = tolower(q) }
+    $1 == q || $2 == q { exact++; exacts = exacts "\t" $1; next }
+    index(tolower($1), lq) || index(tolower($2), lq) { partials = partials "\t" $1 }
+    END {
+      if (exact == 1) print "exact" exacts
+      else if (exact > 1) print "ambiguous" exacts
+      else if (partials != "") print "ambiguous" partials
+      else print "none"
+    }'
+}
+
+# cr_filter_menu <sessions>: stdin = "<session>\t<display>" menu lines; keeps those whose
+# session is one of the tab-separated <sessions>, compared whole (no prefix, no pattern).
+# How an undecided --attach narrows the picker's first draw to its candidates — the
+# same rows in fzf and the numbered menu, with no second matching rule that could
+# disagree with cr_find_session's.
+cr_filter_menu() {
+  CR_FILTER_KEYS="$1" awk -F'\t' '
+    BEGIN { n = split(ENVIRON["CR_FILTER_KEYS"], k, "\t"); for (i = 1; i <= n; i++) want[k[i]] = 1 }
+    $1 in want'
+}
+
+# cr_session_rows -> the resolved S/N stream (cr_join + cr_resolve_titles) of the live
+# sessions; nothing when abtop sees no claude session. Returns 1 exactly when
+# cr_abtop_sessions fails (abtop missing or failing, or its output unusable), which is
+# the caller's cue for the plain fallback — the explicit
+# `return 0` keeps a downstream stage's status from being mistaken for that.
+cr_session_rows() {
+  local abtop_rows
+  abtop_rows="$(cr_abtop_sessions)" || return 1
+  [ -z "$abtop_rows" ] && return 0
+  printf '%s\n' "$abtop_rows" | cr_join <(cr_pane_map) | cr_resolve_titles <(cr_pane_titles)
+  return 0
+}
+
+# cr_plain_session_lines -> "session<TAB>session" for every tmux session on the server,
+# Claude or not (without metadata nothing tells them apart), except $CR_ANCHOR: the
+# abtop-less fallback, whose name is the tmux name. The holding session is internal
+# plumbing (see cr_ensure_anchor), so it is neither listed nor an --attach target.
+cr_plain_session_lines() {
+  # shellcheck disable=SC2086
+  $CR_TMUX list-sessions -F '#{session_name}'$'\t''#{session_name}' 2>/dev/null |
+    awk -F'\t' -v anchor="$CR_ANCHOR" '$1 != anchor'
+}
+
 # cr_menu_lines -> "session<TAB>display" lines (stdout) for attachable sessions,
 # plus a footnote on stderr. Falls back to a raw tmux session list if abtop is
 # unavailable. Prints nothing (status 0) when abtop works but no claude sessions run.
 cr_menu_lines() {
-  local abtop_rows joined
-  if abtop_rows="$(cr_abtop_sessions)"; then
-    [ -z "$abtop_rows" ] && return 0
-    joined="$(printf '%s\n' "$abtop_rows" | cr_join <(cr_pane_map) | cr_resolve_titles <(cr_pane_titles))"
+  local joined
+  if joined="$(cr_session_rows)"; then
+    [ -z "$joined" ] && return 0
     printf '%s\n' "$joined" | cr_format_rows
     printf '%s\n' "$joined" | cr_footnote >&2
   else
-    # Fallback: plain tmux session list (reduced metadata). Two identical columns
-    # keep the "session<TAB>display" contract the loop expects. The $CR_ANCHOR
-    # holding session is internal plumbing (see cr_ensure_anchor) — filter it out.
-    # shellcheck disable=SC2086
-    $CR_TMUX list-sessions -F '#{session_name}'$'\t''#{session_name}' 2>/dev/null |
-      awk -F'\t' -v anchor="$CR_ANCHOR" '$1 != anchor'
+    # Two identical columns keep the "session<TAB>display" contract the loop expects.
+    cr_plain_session_lines
     echo "(abtop nicht verfügbar — reduzierte Anzeige)" >&2
   fi
+}
+
+# cr_shell_quote <string>: <string> in single quotes, each ' inside written as '\'', so
+# a shell reads it back unchanged — for a command the user is told to type. Not
+# printf %q: bash 3.2 (macOS' /bin/bash) splits a multibyte character there into a raw
+# byte and an escape, which turns "Übersicht" into an unreadable, wrong command.
+cr_shell_quote() {
+  printf "'%s'\n" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# cr_attach_lookup <name> -> cr_find_session's verdict over the live sessions (stdout),
+# plus a note on stderr where the verdict alone would mislead:
+# - "none" with abtop: the not-attachable footnote, since a claude running outside
+#   claude-remote cannot be found here, and resuming its conversation as the --attach
+#   hint suggests would start a second process on it.
+# - Without abtop there are no titles, so only tmux names are searched. "none" then
+#   becomes a bare "ambiguous" (no candidates: the picker shows every session), as the
+#   name may belong to a session the plain list cannot name; an exact hit says that it
+#   was found without abtop, since the plain list holds any tmux session, not just Claude.
+cr_attach_lookup() {
+  local rows verdict
+  if rows="$(cr_session_rows)"; then
+    verdict="$(printf '%s\n' "$rows" | cr_session_names | cr_find_session "$1")"
+    [ "$verdict" = none ] && printf '%s\n' "$rows" | cr_footnote >&2
+  else
+    verdict="$(cr_plain_session_lines | cr_find_session "$1")"
+    case "$verdict" in
+      exact*) echo "(abtop nicht verfügbar — nur tmux-Namen durchsucht)" >&2 ;;
+      none) verdict=ambiguous ;;
+    esac
+  fi
+  printf '%s\n' "$verdict"
 }
 
 # cr_join <panemap_file>
