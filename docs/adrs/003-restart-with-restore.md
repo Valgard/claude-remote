@@ -60,3 +60,5 @@ git show "$(git rev-list -1 HEAD -- docs/specs/2026-11-16-restart-server-design.
 ```
 
 Later addition, 2026-11-26: `claude-remote --restart` and `claude-remote-pick --restart` start the same restart without the menu, for a Mac terminal. All entry points share `cr_restart_interactive`; the decision above is unchanged.
+
+Later addition, 2026-11-29: `--save` and `--restore [<file>]` in both bins keep the sessions across a Mac restart. They reuse this decision's snapshot and restore functions without the destructive part, so there is no confirmation, inside-server guard, agent check or report file: nothing is stopped. The snapshot goes to a fixed save file (`CR_SAVE_FILE`, the previous one kept as `.prev`) instead of a throwaway one, and the restore waits for the anchor the LaunchAgent starts at login instead of kickstarting it. Two changes reach this decision's own paths: the retry entry `--restore <file>` now also waits for the anchor when no server runs, and a pane whose start directory is gone is not restorable in the restart's summary either.

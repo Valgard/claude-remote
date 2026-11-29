@@ -123,6 +123,8 @@ The picker opens immediately; select a session to attach.
 ```
 claude-remote [-l|--label LABEL] [--no-attach] [-- CLAUDE_ARGS...]
 claude-remote --restart
+claude-remote --save
+claude-remote --restore [SNAPSHOT_FILE]
 ```
 
 Launches Claude Code in a fresh, named tmux session and attaches to it.
@@ -133,6 +135,8 @@ Launches Claude Code in a fresh, named tmux session and attaches to it.
 | `--no-attach` | Create the session but do not attach (prints the session name). |
 | `--` | Everything after this is forwarded to `claude` as-is. |
 | `--restart` | Restart the tmux server and restore every session, as the picker's `Ctrl-T` does (see [Restarting the server](#restarting-the-server)). Stands alone; after `--` it is an argument for `claude`. |
+| `--save` | Save every session for a later `--restore` and stop nothing, e.g. before restarting the Mac (see [Keeping sessions across a Mac restart](#keeping-sessions-across-a-mac-restart)). Stands alone; after `--` it is an argument for `claude`. |
+| `--restore [SNAPSHOT_FILE]` | Bring the saved sessions back, or those of a restart snapshot. Stands alone apart from the file; after `--` it is an argument for `claude`. |
 
 The session is named `<label>-<claude-pid>`. Each invocation always starts a **new** session — use the picker to re-attach to an existing one.
 
@@ -149,7 +153,7 @@ claude-remote -l myproject -- --verbose
 ### `claude-remote-pick`
 
 ```
-claude-remote-pick [--list | --restart | --attach <name>]
+claude-remote-pick [--list | --restart | --save | --restore [<file>] | --attach <name>]
 ```
 
 Lists running Claude sessions and lets you attach to one.
@@ -158,6 +162,7 @@ When a session ends (you quit Claude, or it exits), the few lines Claude prints 
 
 - `--list` — prints the menu non-interactively (one `session<TAB>display` line per session) and exits. Useful for scripting or debugging. The non-attachable footnote, if any, is written to stderr (not stdout).
 - `--restart` — restarts the tmux server without showing the menu (see [Restarting the server](#restarting-the-server)).
+- `--save` / `--restore [<file>]` — the same as `claude-remote --save` / `claude-remote --restore` (see [Keeping sessions across a Mac restart](#keeping-sessions-across-a-mac-restart)).
 - `--attach <name>` (short `-a <name>`) — attaches straight to the running session the picker shows as `<name>`, e.g. one you started on the iPad and now want to continue on the Mac: `claude-remote-pick --attach ABC-123`. `<name>` is the name as the picker displays it, in full even where the list cuts it short, or the exact tmux session name (`Projects-28211`). Quote a name that contains spaces. An exact, case-sensitive match on exactly one session attaches; when you detach you are back at your shell prompt, not in the menu, and the exit status is tmux's (1 if it refused, e.g. when run inside a tmux session). Several sessions of that name, or only partial matches (a substring of the name or the tmux name, any case), open the picker on just those sessions instead, so a near miss never lands you in the wrong one; refresh (`Ctrl-R` / `r`) to see every session. If nothing matches, it says so and exits 1, notes any Claude sessions running outside claude-remote (it cannot reach those), and names `claude-remote -- --resume <name>` for a session that has ended. Without `abtop` there are no titles, so only tmux session names are searched, and a name that matches none opens the picker on every session. The iPad's forced command passes no arguments, so this is for a terminal on the Mac.
 - Without flags — interactive picker. If `fzf` is installed and the picker runs on a terminal, sessions are chosen via fuzzy search (Enter attaches, `Ctrl-X` ends the highlighted session, `Ctrl-R` refreshes the list, `Ctrl-T` restarts the tmux server, `ESC` quits); otherwise a numbered menu is shown (select a number to attach, `k<n>` ends session `n`, `r` refreshes, `s` restarts the tmux server, `q` quits). Ending a session asks for confirmation first (`beenden? [j/N]`, default No) and then runs `tmux kill-session` on it. Either way, a `＋ neue Session` entry starts a new session (prompts for a directory). At that prompt you can type a bare project name (no `/`, no leading `~`) and it resolves to a directory under `$CR_NEW_DIR` (default `~/Projects`) — so `myproject` means `~/Projects/myproject`, sparing you the awkward `~`/long-absolute-path typing on a remote keyboard; if it doesn't exist yet you're asked whether to create it (`Anlegen? [j/N]`). An empty input uses `$CR_NEW_DIR` itself, and explicit paths (`~/…`, `$HOME/…`, `/abs`) are taken as typed. Refreshing re-queries `abtop`/`tmux` so newly started or exited sessions show up without leaving the picker.
 
@@ -181,6 +186,19 @@ After the restart, the report lists:
 - launch arguments that were dropped: positional prompts, `--name`, `--mcp-config` and anything else off the allowlist. A launch-time `--resume`, `--session-id`, `--continue` or `--fork-session` is not listed, because the restore replaces it with the exact session id rather than dropping it.
 
 The report is also saved to `<snapshot>.report`, so it survives a dropped SSH connection. If the run ends before the restore (the server cannot be stopped, or no new server comes up), that file says why, including a failed `launchctl kickstart` with its exit code. If the restore did not finish, the report names the snapshot file again; retry with `claude-remote-pick --restore <file>`. Sessions that are already running are skipped, so a retry never duplicates anything. The snapshot and the report are readable only by you (mode 0600). The restart refuses to run from inside a session of the server it would restart — use a normal terminal or the iPad instead. Started from inside another tmux server, it still restarts the claude-remote server, never that one.
+
+#### Keeping sessions across a Mac restart
+
+```bash
+claude-remote --save      # before restarting the Mac
+claude-remote --restore   # after logging in again
+```
+
+`--save` records every session as the restart does: its exact session id, start directory and launch arguments, and whether it can be restored. It stops nothing, and it works from inside a session too. The record goes to `~/.local/state/claude-remote/sessions.tsv` (`$XDG_STATE_HOME/claude-remote/` when that is set), readable only by you. To put it elsewhere, set `CR_SAVE_FILE` where both `--save` and `--restore` see it (e.g. `~/.zshenv`), not in one shell only. It prints how many sessions can be restored, the ones that are mid-turn (let them finish before you restart, or that turn is lost; the conversation itself is not), the ones that last worked in another directory (they come back in their start directory, e.g. outside the git worktree they had moved into), and the ones that cannot be restored, with the reason, e.g. a start directory that no longer exists. Claude sessions running outside claude-remote (a plain terminal tab) cannot be saved; `--save` says how many there are when `abtop` can see them. Sessions you start after the save are not in it, and a `/clear` afterwards gives that session a new id, so the restore brings back the conversation from before the `/clear`; save again right before the restart. Exit status: 0 saved, 1 not saved.
+
+Each `--save` replaces the previous one, which it keeps as `sessions.tsv.prev` (and names). So a save you take by mistake, e.g. after the restart with only one new session running and before the restore, loses nothing: `claude-remote --restore ~/.local/state/claude-remote/sessions.tsv.prev` brings the fuller one back. A save without a single restorable session is refused and changes nothing.
+
+`--restore` without a file first names when the save was taken, then restores like the restart does and prints the same report. Right after login it waits up to 90 seconds (`CR_ANCHOR_WAIT`) for the anchor to come up; if none comes, it names the `launchctl kickstart` that starts it. Do not start a session, or any tmux, before the anchor is up: it would create a tmux server outside the anchor, and the restore refuses to run there. It then names `claude-remote --restart` as the way out, which replaces that server through the anchor and brings back its restorable sessions (naming any others before it asks); run `--restore` again afterwards. If sessions could not be restored, the report names the command that retries. The save stays where it is, and a session whose conversation is already running is skipped, so a retry never runs the same conversation twice, and a `--restore` while the saved sessions still run (the restart was called off) only lists them as already running. A session that has moved on to another conversation since (`/clear`, `/resume`) is not recognised and gets its saved one back as an additional session. Exit status: 0 when every session is back or already running, 1 otherwise. With a file, `--restore <file>` restores that snapshot instead, e.g. one a restart left behind; it waits for the anchor the same way.
 
 The display columns when `abtop` is available — a status glyph, a name with its
 `#pid`, the context-window %, the shortened model, and the current task:

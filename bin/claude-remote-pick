@@ -23,19 +23,26 @@ if [ "${1:-}" = "--list" ]; then
   exit 0
 fi
 
-# --restore <file>: relaunch the sessions of a restart snapshot into the running anchor
-# server (the retry path after a restart whose restore step did not finish). `=` makes
-# the anchor match exact; plain -t would also accept a session merely prefixed by it.
-# TMUX unset, as in cr_restart_interactive: a tmux without -L/-S would otherwise check and
-# launch into whatever server this shell runs in instead of the claude-remote one.
-if [ "${1:-}" = "--restore" ]; then
-  unset TMUX
-  # shellcheck disable=SC2086
-  if ! $CR_TMUX has-session -t "=$CR_ANCHOR" 2>/dev/null; then
-    echo "Kein Anchor-Server läuft."
-    exit 1
+# --save: write every session to the save file (CR_SAVE_FILE) for a later --restore,
+# stopping nothing, e.g. before a Mac restart (see cr_save_sessions).
+if [ "${1:-}" = "--save" ]; then
+  if [ "$#" -ne 1 ]; then
+    echo "claude-remote-pick: --save steht allein (ohne weitere Argumente)." >&2
+    exit 2
   fi
-  cr_restore_sessions "${2:?--restore braucht eine Snapshot-Datei}"
+  cr_save_sessions
+  exit $?
+fi
+
+# --restore [<file>]: relaunch the saved sessions, or those of a restart snapshot (the
+# retry path after a restart whose restore step did not finish), into the anchor server
+# (see cr_restore_saved).
+if [ "${1:-}" = "--restore" ]; then
+  if [ "$#" -gt 2 ]; then
+    echo "claude-remote-pick: --restore steht allein (höchstens mit einer Snapshot-Datei)." >&2
+    exit 2
+  fi
+  cr_restore_saved "${2:-}"
   exit $?
 fi
 

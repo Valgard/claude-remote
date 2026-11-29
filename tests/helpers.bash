@@ -36,6 +36,9 @@ cr_setup() {
   # Restart state (snapshot dir) stays in the test's tmp dir; the post-launch settle
   # is 1 s so the restore tests stay quick.
   export CR_RESTART_DIR="$BATS_TEST_TMPDIR" CR_RESTORE_SETTLE=1
+  # The --save file, under the test's tmp dir so no test reads or overwrites the
+  # developer's real save; its directory does not exist yet, so a save creates it.
+  export CR_SAVE_FILE="$BATS_TEST_TMPDIR/state/claude-remote/sessions.tsv"
   # Inject a stub named `claude` ahead of the real one on PATH. The isolated
   # tmux server started below inherits this PATH and resolves `claude` to the stub.
   STUB_BIN="${BATS_TEST_TMPDIR}/bin"

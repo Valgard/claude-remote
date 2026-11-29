@@ -21,24 +21,42 @@ usage() {
   cat >&2 <<'EOF'
 Usage: claude-remote [-l|--label LABEL] [--no-attach] [-- CLAUDE_ARGS...]
        claude-remote --restart
+       claude-remote --save
+       claude-remote --restore [SNAPSHOT_FILE]
 Launches claude inside a named, persistent tmux session and attaches.
 --restart restarts the tmux server and restores every session (asks first;
 exit status 0 all back, 1 declined or no answer, 2 refused or failed).
+--save writes every session to a save file and stops nothing, e.g. before
+restarting the Mac (exit status 0 saved, 1 not saved); --restore brings the
+saved sessions back (or those of SNAPSHOT_FILE) and skips any that already run
+(exit status 0 all back, 1 refused or not all back). A flag used wrongly exits 2.
 EOF
 }
 
-# --restart: the picker's Ctrl-T/s without the menu (see cr_restart_interactive). Only
-# looked for before `--`, which hands the rest to claude, and it must stand alone:
-# after another option it would otherwise reach claude as an unknown flag.
+# --restart, --save and --restore [<file>]: the actions that replace the wrapper's own
+# launch. --restart is the picker's Ctrl-T/s without the menu (cr_restart_interactive),
+# the other two keep sessions across a Mac restart (cr_save_sessions, cr_restore_saved),
+# and --restore <file> also retries a restart's restore. Only looked for before `--`,
+# which hands the rest to claude, and each must come first and stand alone (--restore
+# with at most its file): after another option it would otherwise reach claude as an
+# unknown flag.
 for arg in "$@"; do
   [ "$arg" = "--" ] && break
-  [ "$arg" = "--restart" ] || continue
-  if [ "$#" -ne 1 ]; then
-    echo "claude-remote: --restart steht allein (ohne weitere Argumente)." >&2
+  case $arg in
+    --restart | --save) max=1 alone="ohne weitere Argumente" ;;
+    --restore) max=2 alone="höchstens mit einer Snapshot-Datei" ;;
+    *) continue ;;
+  esac
+  if [ "$1" != "$arg" ] || [ "$#" -gt "$max" ]; then
+    echo "claude-remote: $arg steht allein ($alone)." >&2
     exit 2
   fi
   rc=0
-  cr_restart_interactive || rc=$?
+  case $arg in
+    --restart) cr_restart_interactive || rc=$? ;;
+    --save) cr_save_sessions || rc=$? ;;
+    --restore) cr_restore_saved "${2:-}" || rc=$? ;;
+  esac
   exit "$rc"
 done
 

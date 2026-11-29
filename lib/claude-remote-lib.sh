@@ -21,6 +21,11 @@
 # after launching before it checks which sessions died at once.
 : "${CR_RESTART_DIR:=${TMPDIR:-/tmp}}"
 : "${CR_RESTORE_SETTLE:=3}"
+# Where --save keeps the sessions for a later --restore without a file (e.g. across a
+# Mac restart): a fixed path rather than CR_RESTART_DIR, a temporary directory
+# ($TMPDIR or /tmp) that macOS may empty at boot. --save and --restore must see the same
+# value, so an override belongs where both run (e.g. ~/.zshenv), not in one shell.
+: "${CR_SAVE_FILE:=${XDG_STATE_HOME:-${HOME:-~}/.local/state}/claude-remote/sessions.tsv}"
 # _cr_seconds_seam <var> <default>: default <var> like the seams above, then hold it
 # to whole seconds, at most eight digits, read as decimal. `30s`, the form direnv's
 # own DIRENV_WARN_TIMEOUT takes and the likely slip, would make the pane's zsh abort
@@ -830,8 +835,9 @@ _cr_args_drop_restriction() {
 #   name  pid  start  verdict  reason  session_id  status  last_cwd  args  title
 # verdict is `ok` or `skip`; the first failing check sets the (German) reason:
 # not a claude process, no/garbled session file, session file of another process
-# (pid reuse), not interactive, no session id, a restricting launch flag the relaunch
-# would drop (CR_RESTRICT_FLAGS). last_cwd is where the transcript last worked, left
+# (pid reuse), not interactive, no session id, a start directory that no longer exists
+# (the relaunch would fail there, e.g. a removed worktree), a restricting launch flag the
+# relaunch would drop (CR_RESTRICT_FLAGS). last_cwd is where the transcript last worked, left
 # empty when unknown or equal to start. title is for display only and comes from
 # exact sources alone: the pane's own title (cr_pane_title_clean), else the transcript
 # title of the row's session id, and only when that id is the pane process' own (not
@@ -882,6 +888,8 @@ cr_restart_snapshot() {
           reason="keine interaktive Session"
         elif [ -z "$sid" ]; then
           reason="keine Session-ID"
+        elif [ ! -d "$start" ]; then
+          reason="Startordner fehlt"
         elif _cr_args_drop_restriction "$args"; then
           reason="einschränkende Startoptionen (nicht sicher übertragbar)"
         else
@@ -904,14 +912,17 @@ cr_restart_snapshot() {
   return 0
 }
 
-# cr_restart_summary <snapshot-file>: the German confirmation text for a restart.
-# Mid-turn = ok rows that are busy/waiting (status of skip rows is ignored). awk with
-# an explicit tab FS keeps empty columns in place; `read` with a tab IFS would not.
-# A snapshot without rows says plainly that only anchor and server restart, so a user
-# who knows of sessions sees before answering that the snapshot missed them. Each
+# cr_restart_summary <snapshot-file> [save]: the German confirmation text for a restart,
+# or with `save` what a --save found (also when it refuses to keep it): the same
+# sections, worded for sessions that are not ended now (a running turn is lost only if
+# the session ends before it finishes). Mid-turn = ok rows that are busy/waiting (status
+# of skip rows is ignored). awk with an explicit tab FS keeps empty columns in place;
+# `read` with a tab IFS would not. In restart mode a snapshot without rows says plainly
+# that only anchor and server restart, so a user who knows of sessions sees before
+# answering that the snapshot missed them (--save never shows an empty one). Each
 # listed session is named by who() (CR_RESTART_WHO_AWK).
 cr_restart_summary() {
-  awk -F'\t' "$CR_RESTART_WHO_AWK"'
+  awk -F'\t' -v mode="${2:-}" "$CR_RESTART_WHO_AWK"'
     { total++ }
     $4 == "ok" {
       ok++
@@ -920,14 +931,20 @@ cr_restart_summary() {
     }
     $4 != "ok" { lost = lost "  - " who() ": " $5 "\n" }
     END {
-      if (!total) {
-        print "Keine Sessions – nur Anchor und tmux-Server werden neu gestartet."
-        exit
+      if (mode == "save") {
+        printf "Wiederherstellbar: %d von %d Sessions\n", ok, total
+        if (mid != "") printf "⚠️  Mitten in einer Antwort – erst fertig werden lassen, sonst geht der laufende Turn verloren:\n%s", mid
+        if (drift != "") printf "Arbeiten zuletzt woanders – starten beim Wiederherstellen im Startordner:\n%s", drift
+      } else {
+        if (!total) {
+          print "Keine Sessions – nur Anchor und tmux-Server werden neu gestartet."
+          exit
+        }
+        print "Anchor und tmux-Server werden neu gestartet."
+        printf "Wiederherstellen: %d von %d Sessions\n", ok, total
+        if (mid != "") printf "⚠️  Mitten in einer Antwort – der laufende Turn geht verloren:\n%s", mid
+        if (drift != "") printf "Arbeiteten zuletzt woanders – starten im Startordner:\n%s", drift
       }
-      print "Anchor und tmux-Server werden neu gestartet."
-      printf "Wiederherstellen: %d von %d Sessions\n", ok, total
-      if (mid != "") printf "⚠️  Mitten in einer Antwort – der laufende Turn geht verloren:\n%s", mid
-      if (drift != "") printf "Arbeiteten zuletzt woanders – starten im Startordner:\n%s", drift
       if (lost != "") printf "Nicht wiederherstellbar:\n%s", lost
     }
   ' "$1"
@@ -1077,11 +1094,13 @@ _cr_await_pane_scripts() {
 # who() (CR_RESTART_WHO_AWK). A row whose start dir is gone fails alone.
 # A row whose session id a live process already holds is not launched again: counted
 # as restored and listed as already active — unless that holder is the row's OWN old
-# process (its snapshot pid). That one is still exiting after kill-server, or outlives
-# its pty; either way it runs outside any server and is lost once it ends, so the row
-# fails (`alter Prozess läuft noch`) and the function returns non-zero (within a
-# restart, cr_restart_execute then repeats the snapshot and the retry command; this
-# function prints no hint itself). Before EVERY launch
+# process (its snapshot pid) and no pane of this server. After a restart that one is
+# still exiting after kill-server, or outlives its pty; either way it runs outside any
+# server and is lost once it ends, so the row fails (`alter Prozess läuft noch`) and
+# the function returns non-zero (within a restart, cr_restart_execute then repeats the
+# snapshot and the retry command; this function prints no hint itself). A holder that
+# IS a pane here is simply the session still running (a --save whose Mac restart was
+# called off), hence active like any other. Before EVERY launch
 # the anchor session must exist: cr_launch's new-session would otherwise birth a server
 # outside the anchor, so once it is gone that row and all remaining ones fail
 # (`kein Anchor-Server`). A row whose args carry a restricting flag
@@ -1103,7 +1122,7 @@ _cr_await_pane_scripts() {
 cr_restore_sessions() {
   local file=$1 rows line rest who name pid start sid cwd args label new tok mark holder
   local total=0 restored=0 failed="" dropped="" launched="" entry new_name cap
-  local kept drop active="" drift="" noanchor=0 lost envrc direnvmsg=""
+  local kept drop active="" drift="" noanchor=0 lost envrc direnvmsg="" pane_pids
   # Each ok row with its who() name in front, so the loop names it without a fork.
   rows="$(awk -F'\t' "$CR_RESTART_WHO_AWK"'$4 == "ok" { print who() "\t" $0 }' "$file")" || return 1
   lost="$(awk -F'\t' "$CR_RESTART_WHO_AWK"'$4 != "ok" { print "  - " who() ": " $5 }' "$file")" || return 1
@@ -1112,6 +1131,10 @@ cr_restore_sessions() {
     return 0
   fi
   if [ -n "$rows" ]; then
+    # The pane pids of this server, newline-framed so a pid matches only whole. Read
+    # once: the panes this loop adds have new pids, which no snapshot row can name.
+    # shellcheck disable=SC2086
+    pane_pids=$'\n'"$($CR_TMUX list-panes -a -F '#{pane_pid}' 2>/dev/null)"$'\n'
     while IFS= read -r line; do
       total=$((total + 1))
       rest=$line
@@ -1136,7 +1159,7 @@ cr_restore_sessions() {
         continue
       fi
       if holder="$(_cr_session_live "$sid")"; then
-        if [ "$holder" = "$pid" ]; then
+        if [ "$holder" = "$pid" ] && [ "${pane_pids#*$'\n'"$pid"$'\n'}" = "$pane_pids" ]; then
           failed="${failed}  - ${who}: alter Prozess läuft noch (pid ${pid})"$'\n'
         else
           restored=$((restored + 1))
@@ -1422,6 +1445,140 @@ cr_restart_inside_server() {
   sock="$(env -u TMUX $CR_TMUX display-message -p '#{socket_path}' 2>/dev/null)" || return 1
   [ -n "$sock" ] && [ "${TMUX%%,*}" = "$sock" ]
 }
+
+# --- save and restore across a Mac restart -------------------------------------------
+
+# cr_save_sessions: --save in both bins. Takes the restart snapshot of the claude-remote
+# server and writes it to $CR_SAVE_FILE with nothing stopped, then prints where it went,
+# where the previous save went, the summary in its save wording, the Claude sessions it
+# could not include (_cr_save_outside_note) and the command that brings it back. A
+# subshell with TMUX unset, for the reason cr_restart_interactive unsets it (a tmux
+# without -L/-S follows $TMUX, so a caller inside a foreign tmux would save that one), and
+# the caller keeps its TMUX. Saving from inside the server is fine: nothing is stopped.
+# A save without a single restorable session is refused: one taken after the reboot but
+# before the restore would otherwise overwrite exactly the sessions it is meant to bring
+# back. Any other save replaces the previous one, which stays as `<file>.prev` (a hard
+# link, so it keeps its 0600): a save holding only a session started after the reboot
+# still loses nothing for good. The new file is written aside (mktemp, hence 0600, in the
+# same directory, so the rename is atomic) and renamed over the old one, so a failed
+# write keeps the old save and a reader never sees half a file; a missing directory is
+# created 0700. A directory at $CR_SAVE_FILE is refused, since mv would move the file
+# into it. Returns 0 when saved, 1 otherwise (the cause is printed).
+cr_save_sessions() (
+  unset TMUX
+  local rows ok dir tmp="" prev="" unchanged="es wurde nichts gespeichert."
+  # The tail of a refusal, true to whether there is a previous save to stay unchanged.
+  if [ -f "$CR_SAVE_FILE" ]; then
+    prev="$CR_SAVE_FILE.prev"
+    unchanged="der bisherige Stand bleibt unverändert."
+  fi
+  if ! rows="$(cr_restart_snapshot)"; then
+    echo "Kein tmux-Server läuft."
+    return 1
+  fi
+  ok="$(printf '%s\n' "$rows" | awk -F'\t' '$4 == "ok" { n++ } END { print n + 0 }')"
+  if [ "$ok" -eq 0 ]; then
+    [ -z "$rows" ] || cr_restart_summary <(printf '%s\n' "$rows") save
+    _cr_save_outside_note
+    echo "Keine wiederherstellbare Session – $unchanged"
+    return 1
+  fi
+  case $CR_SAVE_FILE in
+    */*) dir=${CR_SAVE_FILE%/*} ;;
+    *) dir=. ;;
+  esac
+  if [ -d "$CR_SAVE_FILE" ] ||
+    ! (umask 077 && mkdir -p "$dir") 2>/dev/null ||
+    ! tmp="$(mktemp "$dir/.sessions.XXXXXX" 2>/dev/null)" ||
+    ! { printf '%s\n' "$rows" >"$tmp"; } 2>/dev/null ||
+    ! { [ -z "$prev" ] || ln -f "$CR_SAVE_FILE" "$prev"; } 2>/dev/null ||
+    ! mv -f "$tmp" "$CR_SAVE_FILE" 2>/dev/null; then
+    [ -z "$tmp" ] || rm -f "$tmp"
+    echo "$CR_SAVE_FILE konnte nicht geschrieben werden – $unchanged"
+    return 1
+  fi
+  echo "Gespeichert: $CR_SAVE_FILE"
+  [ -z "$prev" ] || echo "Vorheriger Stand: $prev"
+  cr_restart_summary "$CR_SAVE_FILE" save
+  _cr_save_outside_note
+  echo "Wiederherstellen: claude-remote --restore"
+)
+
+# _cr_save_outside_note: name the Claude sessions abtop sees running outside claude-remote
+# (a plain terminal tab, another tmux server). A save cannot include them, and "17 von
+# 17" alone would read as complete. Silent without abtop, which alone can see them.
+_cr_save_outside_note() {
+  local n
+  n="$(cr_session_rows 2>/dev/null | awk -F'\t' '$1 == "N" { n += $2 } END { print n + 0 }')" || n=0
+  [ "${n:-0}" -eq 0 ] ||
+    echo "Nicht gespeichert: $n Claude-Session(s) laufen ohne claude-remote und lassen sich nicht wiederherstellen."
+}
+
+# _cr_await_anchor: 0 once the anchor session exists, 1 when no server came within
+# $CR_ANCHOR_WAIT, 2 when a server runs without the anchor. With no server at all it
+# waits, polling once per second, since right after login the LaunchAgent may not have
+# started the anchor yet. A server without the anchor ends the wait at once: the anchor
+# app only births the anchor when no server runs, so it will not appear while that
+# server runs. Before blaming the server it asks once more, since the anchor's own birth
+# makes a server exist between the two checks. `=` makes the match exact; a plain -t
+# would also accept a session merely prefixed by the anchor's name.
+_cr_await_anchor() {
+  local i=0
+  while :; do
+    # shellcheck disable=SC2086
+    $CR_TMUX has-session -t "=$CR_ANCHOR" 2>/dev/null && return 0
+    if cr_server_pid >/dev/null; then
+      # shellcheck disable=SC2086
+      $CR_TMUX has-session -t "=$CR_ANCHOR" 2>/dev/null && return 0
+      return 2
+    fi
+    [ "$i" -gt 0 ] || echo "Warte auf den Anchor-Server (bis zu ${CR_ANCHOR_WAIT} s) …"
+    [ "$i" -lt "$CR_ANCHOR_WAIT" ] || return 1
+    sleep 1
+    i=$((i + 1))
+  done
+}
+
+# cr_restore_saved [<file>]: --restore in both bins. Without <file> it restores the save
+# ($CR_SAVE_FILE) and first says when that was taken, because a save forgotten for weeks
+# restores just as willingly; with <file> (a restart snapshot, the retry path, or a
+# `.prev`) it restores that file. A missing or unreadable file is refused with nothing
+# started. Both forms restore into the anchor server only and wait for it
+# (_cr_await_anchor). When none came, it names the way on: a server without the anchor
+# is replaced with --restart (through the anchor; it brings back that server's
+# restorable sessions and names the others before asking), no server at all after the
+# wait means the LaunchAgent never started one, so it names the kickstart. A restore
+# that left sessions behind names the command that retries it; sessions already running
+# are skipped then. A subshell with TMUX unset, as in cr_save_sessions. Returns
+# cr_restore_sessions' status, 1 when refused.
+cr_restore_saved() (
+  unset TMUX
+  # Two locals: bash expands every word of one `local` before it assigns any.
+  local given=${1:-}
+  local file=${given:-$CR_SAVE_FILE} rc=0
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    if [ -z "$given" ]; then
+      echo "Kein gespeicherter Stand unter $file – zuerst claude-remote --save."
+    else
+      echo "Snapshot-Datei $file fehlt oder ist nicht lesbar."
+    fi
+    return 1
+  fi
+  [ -n "$given" ] || echo "Gespeicherter Stand vom $(date -r "$file" '+%d.%m.%Y %H:%M')"
+  _cr_await_anchor || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "Kein Anchor-Server läuft."
+    if [ "$rc" -eq 2 ]; then
+      echo "Der laufende tmux-Server wurde nicht vom Anchor gestartet – mit claude-remote --restart ersetzen, dann erneut --restore."
+    else
+      echo "Nach ${CR_ANCHOR_WAIT} s noch keiner – anstoßen mit: launchctl kickstart -k gui/$(id -u)/$CR_ANCHOR_LABEL, dann erneut --restore."
+    fi
+    return 1
+  fi
+  cr_restore_sessions "$file" || rc=$?
+  [ "$rc" -eq 0 ] || echo "Erneut versuchen: claude-remote --restore${given:+ $given}"
+  return "$rc"
+)
 
 # cr_reverse_lines <file>: emit the file's lines last-to-first.
 # Prefers GNU tac, falls back to macOS' BSD `tail -r` addressed by ABSOLUTE path —

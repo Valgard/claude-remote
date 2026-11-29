@@ -59,6 +59,22 @@ teardown() { cr_teardown; }
   [[ "$output" == *"Wiederherstellen: 0 von 1 Sessions"* ]]
 }
 
+@test "save summary counts what comes back without announcing a restart" {
+  printf '%s\n' $'a-1\t1\t/x\tok\t\tS1\tbusy\t/x/.wt\t' $'b-2\t2\t/x\tok\t\tS2\tidle\t\t' \
+    $'z-9\t9\t/x\tskip\tkeine Session-Datei\t\t\t\t' >"$f"
+  run cr_restart_summary "$f" save
+  [ "$status" -eq 0 ]
+  grep -qx 'Wiederherstellbar: 2 von 3 Sessions' <<<"$output"
+  [[ "$output" != *"neu gestartet"* ]]
+  [[ "$output" != *"Wiederherstellen:"* ]]
+  # Nothing ends yet: a running turn is only lost if the session is ended before it.
+  grep -qx '⚠️  Mitten in einer Antwort – erst fertig werden lassen, sonst geht der laufende Turn verloren:' <<<"$output"
+  grep -qx '  - a-1' <<<"$output"
+  grep -qx 'Arbeiten zuletzt woanders – starten beim Wiederherstellen im Startordner:' <<<"$output"
+  grep -qx '  - a-1 → /x/.wt' <<<"$output"
+  grep -qx '  - z-9: keine Session-Datei' <<<"$output"
+}
+
 @test "guard: inside the same server is refused, elsewhere allowed" {
   $CR_TMUX new-session -d -s x
   sock="$($CR_TMUX display-message -p '#{socket_path}')"

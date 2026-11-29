@@ -91,6 +91,18 @@ mk() {
   [ "$(awk -F'\t' '$1 == "plain-4" { print $4 "|" $5 }' <<<"$output")" = "ok|" ]
 }
 
+@test "a session whose start directory is gone is not restorable" {
+  # E.g. a worktree removed while its session still runs: the relaunch would fail with
+  # `Startordner fehlt`, so the summary must not count it as coming back.
+  d="$BATS_TEST_TMPDIR/wt"
+  mkdir -p "$d"
+  mk gone-1 "$d" "" S1
+  rmdir "$d"
+  run cr_restart_snapshot
+  [ "$status" -eq 0 ]
+  [ "$(cut -f4,5,6 <<<"$output")" = $'skip\tStartordner fehlt\tS1' ]
+}
+
 @test "a start path with space and comma survives" {
   d="$BATS_TEST_TMPDIR/Feist, Raymond E"
   mkdir -p "$d"
