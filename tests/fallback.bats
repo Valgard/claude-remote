@@ -1,3 +1,4 @@
+bats_require_minimum_version 1.5.0 # run --separate-stderr
 load helpers
 
 setup() { cr_setup; }
@@ -55,4 +56,72 @@ JSON
   [[ "$output" != *"ghostproj"* ]]
   # exactly one non-attachable session reported in the footnote
   [[ "$output" == *"1 weitere"* ]]
+}
+
+# A live and a bogus (not attachable) session, so --list has a footnote to print.
+live_and_ghost_fixture() {
+  fixture="$BATS_TEST_TMPDIR/abtop.json"
+  cat > "$fixture" <<JSON
+{ "sessions": [
+  { "agent_cli":"claude","pid":$1,"project_name":"liveproj","status":"Idle","model":"opus","context_percent":5,"current_task":"alive" },
+  { "agent_cli":"claude","pid":999999,"project_name":"ghostproj","status":"Idle","model":"opus","context_percent":3,"current_task":"gone" }
+] }
+JSON
+  export ABTOP_FIXTURE="$fixture"
+}
+
+@test "claude-remote --list: sessions on stdout, the footnote alone on stderr, none started" {
+  # A closed port makes the wrapper's sshd heads-up due, so it would show on stderr
+  # if --list ran past the action dispatch.
+  export CR_SSH_PORT=1
+  live_and_ghost_fixture "$(cr_make_session live)"
+  run --separate-stderr env -u TMUX claude-remote --list
+  [ "$status" -eq 0 ]
+  # stdout holds session rows only, so `| cut -f1` yields attach keys
+  [ "$(cut -f1 <<<"$output")" = "live" ]
+  [[ "$output" == *"liveproj #"* ]]
+  [ "${#stderr_lines[@]}" -eq 1 ]
+  [[ "$stderr" == *"1 weitere"* ]]
+  # a list, not a launch: the server still holds the one session
+  [ "$($CR_TMUX list-sessions -F '#{session_name}')" = "live" ]
+}
+
+@test "claude-remote --list without abtop lists the tmux sessions and notes it on stderr" {
+  cr_make_session live >/dev/null
+  unset ABTOP_FIXTURE # abtop stub now exits 1
+  run --separate-stderr env -u TMUX claude-remote --list
+  [ "$status" -eq 0 ]
+  [ "$output" = "live"$'\t'"live" ]
+  [[ "$stderr" == *"abtop nicht verfügbar"* ]]
+}
+
+@test "claude-remote --list without a server lists nothing, exits 0 and births none" {
+  # set -e must not abort the wrapper on the failing tmux query inside the fallback.
+  unset ABTOP_FIXTURE
+  run --separate-stderr env -u TMUX claude-remote --list
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"abtop nicht verfügbar"* ]]
+  run $CR_TMUX has-session
+  [ "$status" -ne 0 ]
+}
+
+@test "claude-remote --list exits 0 like the picker's, even when stderr is closed" {
+  # Its status must not be the footnote write's: 2 is the wrapper's misused-flag code.
+  live_and_ghost_fixture "$(cr_make_session live)"
+  run bash -c 'env -u TMUX claude-remote --list 2>&-'
+  [ "$status" -eq 0 ]
+  [ "$(cut -f1 <<<"$output")" = "live" ]
+}
+
+@test "claude-remote --list with further arguments refuses and starts nothing" {
+  # Otherwise `claude-remote -l x --list` would hand --list to claude itself.
+  cr_make_session live >/dev/null
+  for args in "--list -l x" "-l x --list" "--no-attach --list" "--list extra"; do
+    # shellcheck disable=SC2086 # the words are the arguments
+    run env -u TMUX claude-remote $args
+    [ "$status" -eq 2 ]
+    grep -qF -- '--list steht allein (ohne weitere Argumente).' <<<"$output"
+  done
+  [ "$($CR_TMUX list-sessions -F '#{session_name}')" = "live" ]
 }

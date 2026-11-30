@@ -316,14 +316,14 @@ abtop_fixture() {
   [ "$($CR_TMUX list-sessions -F '#{session_name}' | wc -l | tr -d ' ')" -eq 2 ]
 }
 
-@test "claude-remote: --save and --restore after -- belong to claude" {
+@test "claude-remote: --save, --restore and --list after -- belong to claude" {
   export FAKE_CLAUDE_ARGV_FILE="$BATS_TEST_TMPDIR/argv"
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
   cd "$BATS_TEST_TMPDIR"
-  run env -u TMUX claude-remote --no-attach -l proj -- --save --restore
+  run env -u TMUX claude-remote --no-attach -l proj -- --save --restore --list
   [ "$status" -eq 0 ]
   cr_await 5 test -s "$FAKE_CLAUDE_ARGV_FILE"
-  [ "$(cat "$FAKE_CLAUDE_ARGV_FILE")" = "--save --restore" ]
+  [ "$(cat "$FAKE_CLAUDE_ARGV_FILE")" = "--save --restore --list" ]
   [ ! -e "$CR_SAVE_FILE" ]
 }
 
