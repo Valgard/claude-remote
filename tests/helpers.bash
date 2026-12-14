@@ -140,6 +140,17 @@ cr_make_session() {
   ${CR_TMUX} display-message -p -t "$name" '#{pane_pid}'
 }
 
+# Put a spy in abtop's place: it leaves "$ABTOP_SPY_MARK" behind when called and fails
+# like a missing abtop. The menu and --attach query abtop before anything else, so a run
+# that reached either leaves the mark.
+cr_abtop_spy() {
+  local spy="$BATS_TEST_TMPDIR/abtop-spy"
+  export ABTOP_SPY_MARK="$spy.called"
+  printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$ABTOP_SPY_MARK" >"$spy"
+  chmod +x "$spy"
+  export CR_ABTOP="$spy"
+}
+
 # Write an executable stub into the per-test bin dir and echo its path.
 # Usage: export CR_PGREP="$(stub pgrep 'echo 12345')"
 # Bodies run as child processes: the lib's unexported CR_ANCHOR is empty there, so

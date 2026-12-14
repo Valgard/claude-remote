@@ -5,12 +5,8 @@ setup() { cr_setup; }
 teardown() { cr_teardown; }
 
 @test "claude-remote-pick --help and -h print the usage on stdout and never query abtop" {
-  # A spy in abtop's place: the menu queries abtop before anything else, so a help
-  # that falls through into it (or comes after the query) leaves the mark behind.
-  spy="$BATS_TEST_TMPDIR/abtop-spy"
-  printf '#!/bin/sh\ntouch "%s.called"\nexit 1\n' "$spy" >"$spy"
-  chmod +x "$spy"
-  export CR_ABTOP="$spy"
+  # A help that falls through into the menu (or comes after its query) leaves the mark.
+  cr_abtop_spy
   for flag in --help -h; do
     # </dev/null: a fall-through into the numbered menu reads EOF and quits, not hangs.
     run --separate-stderr claude-remote-pick "$flag" </dev/null
@@ -18,7 +14,7 @@ teardown() { cr_teardown; }
     # stdout, so `--help | less` pages it.
     [[ "$output" == *"Usage: claude-remote-pick"* ]]
     [ -z "$stderr" ]
-    [ ! -e "$spy.called" ]
+    [ ! -e "$ABTOP_SPY_MARK" ]
   done
 }
 

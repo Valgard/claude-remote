@@ -42,15 +42,28 @@ or no answer, 2 refused or failed).
 --save writes every session to a save file and stops nothing, e.g. before
 restarting the Mac (exit status 0 saved, 1 not saved); --restore brings the
 saved sessions back (or those of SNAPSHOT_FILE) and skips any that already run
-(exit status 0 all restorable ones back, 1 refused or not all back). Either
-exits 2 when given further arguments.
+(exit status 0 all restorable ones back, 1 refused or not all back).
 --supervise-anchor is run by the anchor app, --ensure-anchor by its LaunchAgent
 when no compiler could build the app; neither is meant to be run by hand.
+Any other argument, or one too many for its flag, exits 2; --help ignores them.
 EOF
 }
 
+# alone <max> <detail> <flag> [<arg>…]: refuse a flag that came with more than <max>
+# arguments in all (itself included), with exit 2, as the wrapper refuses its own. A
+# dropped argument is a silent wrong guess: `--attach meine session` would look for
+# `meine` alone.
+alone() {
+  local max=$1 detail=$2
+  shift 2
+  [ "$#" -le "$max" ] && return 0
+  echo "claude-remote-pick: $1 steht allein ($detail)." >&2
+  exit 2
+}
+
 # --help / -h: the usage above, then exit before the menu loop, so it starts nothing
-# and queries nothing (no tmux, no abtop).
+# and queries nothing (no tmux, no abtop). The one flag that takes anything after it:
+# asking for help is never wrong.
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   usage
   exit 0
@@ -58,6 +71,7 @@ fi
 
 # --list: print menu lines (session<TAB>display) + footnote, then exit.
 if [ "${1:-}" = "--list" ]; then
+  alone 1 "ohne weitere Argumente" "$@"
   cr_menu_lines
   exit 0
 fi
@@ -65,10 +79,7 @@ fi
 # --save: write every session to the save file (CR_SAVE_FILE) for a later --restore,
 # stopping nothing, e.g. before a Mac restart (see cr_save_sessions).
 if [ "${1:-}" = "--save" ]; then
-  if [ "$#" -ne 1 ]; then
-    echo "claude-remote-pick: --save steht allein (ohne weitere Argumente)." >&2
-    exit 2
-  fi
+  alone 1 "ohne weitere Argumente" "$@"
   cr_save_sessions
   exit $?
 fi
@@ -77,10 +88,7 @@ fi
 # retry path after a restart whose restore step did not finish), into the anchor server
 # (see cr_restore_saved).
 if [ "${1:-}" = "--restore" ]; then
-  if [ "$#" -gt 2 ]; then
-    echo "claude-remote-pick: --restore steht allein (höchstens mit einer Snapshot-Datei)." >&2
-    exit 2
-  fi
+  alone 2 "höchstens mit einer Snapshot-Datei" "$@"
   cr_restore_saved "${2:-}"
   exit $?
 fi
@@ -89,6 +97,7 @@ fi
 # command the iPad key runs passes no arguments). Exit status as cr_restart_interactive:
 # 0 all back, 1 declined, 2 anything else.
 if [ "${1:-}" = "--restart" ]; then
+  alone 1 "ohne weitere Argumente" "$@"
   rc=0
   cr_restart_interactive || rc=$?
   exit "$rc"
@@ -99,6 +108,7 @@ fi
 # install.sh LaunchAgent at GUI login. Runs after cr_augment_path, so tmux resolves
 # under launchd's minimal PATH exactly as it does under the SSH forced command.
 if [ "${1:-}" = "--ensure-anchor" ]; then
+  alone 1 "ohne weitere Argumente" "$@"
   cr_ensure_anchor
   exit $?
 fi
@@ -108,6 +118,7 @@ fi
 # process of the tmux server (macOS Local Network grant target) and re-births the
 # server if it ever dies. Intentionally never returns.
 if [ "${1:-}" = "--supervise-anchor" ]; then
+  alone 1 "ohne weitere Argumente" "$@"
   while true; do
     cr_ensure_anchor
     sleep "${CR_ANCHOR_INTERVAL:-60}"
@@ -125,6 +136,7 @@ fi
 # entry: the iPad key's forced command passes no arguments.
 pick_only=""
 if [ "${1:-}" = "--attach" ] || [ "${1:-}" = "-a" ]; then
+  alone 2 "nur mit einem Session-Namen; einen Namen mit Leerzeichen in Anführungszeichen setzen" "$@"
   if [ -z "${2:-}" ]; then
     echo "--attach braucht einen Session-Namen" >&2
     exit 1
@@ -152,6 +164,12 @@ if [ "${1:-}" = "--attach" ] || [ "${1:-}" = "-a" ]; then
       pick_only="${pick_only#$'\t'}"
       ;;
   esac
+elif [ "$#" -gt 0 ]; then
+  # Every flag above ended the script or is --attach; whatever is left is not ours. Only
+  # a terminal user types arguments (the iPad's forced command passes none), so say so
+  # rather than open a menu that silently dropped them.
+  printf 'claude-remote-pick: unbekanntes Argument „%s“ (Hilfe: claude-remote-pick --help).\n' "$1" >&2
+  exit 2
 fi
 
 # Interactive loop: render menu, read a choice, attach (no exec → return here on detach).
