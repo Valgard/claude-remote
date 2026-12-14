@@ -18,7 +18,7 @@ cr_augment_path
 cr_ensure_utf8_locale
 
 usage() {
-  cat >&2 <<'EOF'
+  cat <<'EOF'
 Usage: claude-remote [-l|--label LABEL] [--no-attach] [-- CLAUDE_ARGS...]
        claude-remote --list
        claude-remote --restart

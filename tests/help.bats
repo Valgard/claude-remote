@@ -4,7 +4,7 @@ load helpers
 setup() { cr_setup; }
 teardown() { cr_teardown; }
 
-@test "claude-remote-pick --help and -h print the usage on stderr and query nothing" {
+@test "claude-remote-pick --help and -h print the usage on stdout and never query abtop" {
   # A spy in abtop's place: the menu queries abtop before anything else, so a help
   # that falls through into it (or comes after the query) leaves the mark behind.
   spy="$BATS_TEST_TMPDIR/abtop-spy"
@@ -15,10 +15,28 @@ teardown() { cr_teardown; }
     # </dev/null: a fall-through into the numbered menu reads EOF and quits, not hangs.
     run --separate-stderr claude-remote-pick "$flag" </dev/null
     [ "$status" -eq 0 ]
-    [ -z "$output" ]
-    [[ "$stderr" == *"Usage: claude-remote-pick"* ]]
+    # stdout, so `--help | less` pages it.
+    [[ "$output" == *"Usage: claude-remote-pick"* ]]
+    [ -z "$stderr" ]
     [ ! -e "$spy.called" ]
   done
+}
+
+@test "claude-remote --help and -h print the usage on stdout and start nothing" {
+  # A closed port makes the wrapper's sshd heads-up due on every host, so a help reached
+  # only after it leaves stderr non-empty, also where Remote Login is on.
+  export CR_SSH_PORT=1
+  for flag in --help -h; do
+    # </dev/null: a fall-through into the launch fails at once instead of attaching to
+    # the terminal of a run outside tmux.
+    run --separate-stderr claude-remote "$flag" </dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Usage: claude-remote "* ]]
+    [ -z "$stderr" ]
+  done
+  # A launch would have started the test's tmux server; 1 means tmux ran and found none.
+  run $CR_TMUX has-session
+  [ "$status" -eq 1 ]
 }
 
 @test "claude-remote-pick --help names every flag the picker dispatches on" {

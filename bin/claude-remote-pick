@@ -18,7 +18,7 @@ cr_augment_path
 cr_ensure_utf8_locale
 
 usage() {
-  cat >&2 <<'EOF'
+  cat <<'EOF'
 Usage: claude-remote-pick
        claude-remote-pick -a|--attach NAME
        claude-remote-pick --list
