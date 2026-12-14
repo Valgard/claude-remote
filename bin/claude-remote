@@ -27,12 +27,14 @@ Usage: claude-remote [-l|--label LABEL] [--no-attach] [-- CLAUDE_ARGS...]
 Launches claude inside a named, persistent tmux session and attaches.
 --list prints the attachable sessions (session<TAB>display) on stdout and any
 note on stderr, starts nothing and exits 0, as claude-remote-pick --list does.
---restart restarts the tmux server and restores every session (asks first;
-exit status 0 all back, 1 declined or no answer, 2 refused or failed).
+--restart restarts the tmux server and restores every restorable session (asks
+first and names the others; exit status 0 all restorable ones back, 1 declined
+or no answer, 2 refused or failed).
 --save writes every session to a save file and stops nothing, e.g. before
 restarting the Mac (exit status 0 saved, 1 not saved); --restore brings the
 saved sessions back (or those of SNAPSHOT_FILE) and skips any that already run
-(exit status 0 all back, 1 refused or not all back). A flag used wrongly exits 2.
+(exit status 0 all restorable ones back, 1 refused or not all back). A flag
+used wrongly exits 2.
 EOF
 }
 
