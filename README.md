@@ -126,6 +126,7 @@ claude-remote --list
 claude-remote --restart
 claude-remote --save
 claude-remote --restore [SNAPSHOT_FILE]
+claude-remote -h|--help
 ```
 
 Launches Claude Code in a fresh, named tmux session and attaches to it.
@@ -134,6 +135,7 @@ Launches Claude Code in a fresh, named tmux session and attaches to it.
 |---|---|
 | `-l LABEL` / `--label LABEL` | Session name prefix. Defaults to the basename of `$PWD`. |
 | `--no-attach` | Create the session but do not attach (prints the session name). |
+| `-h` / `--help` | Print the usage on stdout and exit 0, starting nothing. |
 | `--` | Everything after this is forwarded to `claude` as-is. |
 | `--list` | Print the attachable sessions without opening the picker and start nothing; the output and exit status are those of `claude-remote-pick --list` (see below). Stands alone; after `--` it is an argument for `claude`. |
 | `--restart` | Restart the tmux server and restore every restorable session, as the picker's `Ctrl-T` does; it names the others before asking (see [Restarting the server](#restarting-the-server)). Stands alone; after `--` it is an argument for `claude`. |
