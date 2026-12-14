@@ -17,6 +17,45 @@ cr_augment_path
 # is born (incl. the --ensure-anchor path) so Claude panes handle pasted UTF-8.
 cr_ensure_utf8_locale
 
+usage() {
+  cat >&2 <<'EOF'
+Usage: claude-remote-pick
+       claude-remote-pick -a|--attach NAME
+       claude-remote-pick --list
+       claude-remote-pick --restart
+       claude-remote-pick --save
+       claude-remote-pick --restore [SNAPSHOT_FILE]
+       claude-remote-pick -h|--help
+Without arguments (as an SSH forced command runs it) lists the running Claude
+sessions to attach to one or start a new one: Enter attaches, Ctrl-X ends a
+session, Ctrl-R refreshes, Ctrl-T restarts the tmux server, ESC quits (the
+numbered menu, without fzf or a terminal: <n>, k<n>, r, s, q).
+--attach attaches straight to the session shown as NAME (or named NAME in tmux)
+and returns to the shell on detach, with tmux's exit status; several or only
+partial matches open the menu on just those. No match exits 1, as does a
+missing NAME; without abtop no match opens the menu on every session instead.
+--list prints the attachable sessions (session<TAB>display) on stdout and any
+note on stderr, starts nothing and exits 0.
+--restart restarts the tmux server and restores every restorable session (asks
+first and names the others; exit status 0 all restorable ones back, 1 declined
+or no answer, 2 refused or failed).
+--save writes every session to a save file and stops nothing, e.g. before
+restarting the Mac (exit status 0 saved, 1 not saved); --restore brings the
+saved sessions back (or those of SNAPSHOT_FILE) and skips any that already run
+(exit status 0 all restorable ones back, 1 refused or not all back). Either
+exits 2 when given further arguments.
+--supervise-anchor is run by the anchor app, --ensure-anchor by its LaunchAgent
+when no compiler could build the app; neither is meant to be run by hand.
+EOF
+}
+
+# --help / -h: the usage above, then exit before the menu loop, so it starts nothing
+# and queries nothing (no tmux, no abtop).
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  usage
+  exit 0
+fi
+
 # --list: print menu lines (session<TAB>display) + footnote, then exit.
 if [ "${1:-}" = "--list" ]; then
   cr_menu_lines
