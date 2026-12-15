@@ -441,6 +441,20 @@ cr_pause() {
   read -r _ </dev/tty || true
 }
 
+# cr_answer <arguments of read…>: `read` one answer of the user, from the terminal opened
+# anew where fd 0 is one, for the reason cr_pause gives, else from fd 0 (a piped answer).
+# Only this one read gets it: tmux draws through the fd 0 of its client, so that has to stay
+# the terminal the program was given (opened for reading only, an attach shows a blank
+# screen; opened as /dev/tty, tmux refuses it). And only as /dev/tty: once the other end of
+# a terminal is gone, opening it by its own name waits for ever.
+cr_answer() {
+  if [ -t 0 ] && { : </dev/tty; } 2>/dev/null; then
+    read -r "$@" </dev/tty
+  else
+    read -r "$@"
+  fi
+}
+
 # cr_attach_and_drain <session> <wait:0|1>: attach, then surface whatever Claude
 # printed after leaving its TUI (cr_drain_exit_output). Callers returning to the
 # picker's menu pass wait=1: pause (cr_pause) so that this output, or tmux's reason for a
@@ -1116,7 +1130,7 @@ cr_restart_confirm() {
   CR_RESTART_SNAP=""
   cr_restart_summary "$snap"
   while :; do
-    if ! read -r -p 'Anchor und Server jetzt neu starten? [j/N] ' yn; then
+    if ! cr_answer -p 'Anchor und Server jetzt neu starten? [j/N] ' yn; then
       # EOF (a closed or empty fd 0, e.g. --restart from a script): end the line and
       # say why nothing happens, rather than stopping on the bare question.
       echo
@@ -2509,7 +2523,7 @@ cr_pick_numbered() {
     printf "Auswahl: "
   } >&2
   newidx="$i"
-  read -r choice || return 1
+  cr_answer choice || return 1
   case "$choice" in
     q | Q) echo "__QUIT__" ;;
     r | R) echo "__RELOAD__" ;;

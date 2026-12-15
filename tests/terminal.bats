@@ -109,6 +109,69 @@ exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
   [ "$status" -ne 0 ]
 }
 
+@test "fzf menu: an entry is attached for real, and the menu is back after the detach" {
+  # The other tests record the attach or have it refused; this one needs tmux to take the
+  # terminal the menu hands it, and to draw on it: through one opened only for reading keys
+  # arrive, but the screen stays blank. TMUX unset, as outside of tmux.
+  need_fzf
+  [ -x /bin/bash ] || skip "no /bin/bash"
+  one_session
+  export CR_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET"
+  $CR_TMUX send-keys -t =Projects-1: 'BILD-DER-SESSION' # echoed by the pane's terminal
+  on_terminal "unset TMUX; /bin/bash '$REPO_ROOT/bin/claude-remote' --pick"
+  clients() { [ "$($UI_TMUX list-clients -t =Projects-1 2>/dev/null | wc -l)" -eq "$1" ]; }
+  for _ in 1 2; do
+    cr_await 10 shows 'ABC-123'
+    keys Enter
+    cr_await 5 clients 1
+    cr_await 5 shows 'BILD-DER-SESSION'
+    $UI_TMUX detach-client -s =Projects-1
+    cr_await 5 clients 0
+    cr_await 5 shows 'Session>'
+  done
+  # And a question after it waits.
+  keys C-x
+  cr_await 5 shows 'Session Projects-1 beenden? [j/N]'
+  sleep 1
+  run shows 'Session>'
+  [ "$status" -ne 0 ]
+}
+
+@test "fzf menu: after an attach its questions still wait for an answer" {
+  # What the iPad saw: tmux leaves the terminal non-blocking, and there bash 3.2 returns
+  # from a read at once. An empty answer to this prompt starts a session in CR_NEW_DIR.
+  need_fzf
+  [ -x /bin/bash ] || skip "no /bin/bash"
+  one_session
+  export CR_TMUX="$(stub tmux-nonblock "if [ \"\$1\" = attach ]; then
+  echo x >>'$ATTACH_LOG'
+  exec /usr/bin/perl -MFcntl -e 'fcntl(STDIN, F_SETFL, fcntl(STDIN, F_GETFL, 0) | O_NONBLOCK)'
+fi
+exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
+  on_terminal "/bin/bash '$REPO_ROOT/bin/claude-remote' --pick"
+  cr_await 10 shows '＋ neue Session'
+  keys Enter
+  cr_await 5 test -s "$ATTACH_LOG"
+  cr_await 5 shows 'ABC-123'
+  keys C-x
+  cr_await 5 shows 'Session Projects-1 beenden? [j/N]'
+  sleep 1
+  keys j Enter
+  gone() { ! $UI_TMUX has-session -t =Projects-1 2>/dev/null; }
+  cr_await 5 gone
+}
+
+@test "fzf menu: Ctrl-D at the directory prompt starts nothing" {
+  need_fzf
+  one_session
+  menu_open
+  keys Down Enter
+  cr_await 5 shows 'Verzeichnis (leer ='
+  keys C-d
+  cr_await 5 shows 'Session>'
+  [ "$(sessions)" = "Projects-1" ]
+}
+
 # --- fzf fails ---------------------------------------------------------------------------
 
 @test "fzf that cannot start gives way to the numbered menu, for good" {
@@ -170,6 +233,30 @@ ends_without_terminal() {
   new_session_in /gibt/es/nicht
   cr_await 5 shows 'Weiter mit Enter'
   ends_without_terminal 20
+}
+
+@test "the menu ends wherever it waits when its terminal goes away" {
+  # A terminal whose other end is gone can still be named, but opening it by that name
+  # waits for ever. The numbered menu, to not wait for fzf each time.
+  [ -x /bin/bash ] || skip "no /bin/bash"
+  one_session
+  stub fzf 'cat >/dev/null; exit 2' >/dev/null
+  export CR_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET"
+  clients() { [ "$($UI_TMUX list-clients -t =Projects-1 2>/dev/null | wc -l)" -eq 1 ]; }
+  for sh in /bin/bash bash; do
+    for at in menu directory kill attach; do
+      menu_without_hangup "env -u TMUX $sh"
+      cr_await 10 shows 'Auswahl:'
+      case $at in
+        menu) ;;
+        directory) keys 2 Enter && cr_await 5 shows 'Verzeichnis (leer =' ;;
+        kill) keys k1 Enter && cr_await 5 shows 'beenden? [j/N]' ;;
+        attach) keys 1 Enter && cr_await 5 clients ;;
+      esac
+      ends_without_terminal 10 || { echo "$sh, waiting at: $at" >&2; return 1; }
+    done
+  done
+  [ "$(sessions)" = "Projects-1" ]
 }
 
 @test "fzf that dies on the spot leaves a numbered menu that can be typed into" {

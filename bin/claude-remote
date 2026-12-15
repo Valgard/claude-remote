@@ -347,7 +347,8 @@ while true; do
       # bytes into the buffer). readline activates only on a terminal, so piped/test
       # input still behaves like a plain read. `-p` lets readline own the prompt so
       # its redraw stays aligned while editing (prompt still goes to stderr).
-      read -e -r -p "$(printf 'Verzeichnis (leer = %s): ' "$CR_NEW_DIR")" input || input=""
+      input=""
+      cr_answer -e -p "$(printf 'Verzeichnis (leer = %s): ' "$CR_NEW_DIR")" input || continue # Ctrl-D
       # cr_resolve_new_dir applies the ergonomic shortcut (a bare name -> a project
       # under CR_NEW_DIR) plus ~/$HOME expansion, tagging the result bare|path. A
       # missing bare-name dir is offered for creation; a missing explicit path is
@@ -355,7 +356,7 @@ while true; do
       IFS=$'\t' read -r kind dir < <(cr_resolve_new_dir "$input")
       if [ ! -d "$dir" ]; then
         if [ "$kind" = bare ]; then
-          read -r -p "$(printf 'Verzeichnis %s existiert nicht. Anlegen? [j/N] ' "$dir")" yn || yn=""
+          cr_answer -p "$(printf 'Verzeichnis %s existiert nicht. Anlegen? [j/N] ' "$dir")" yn || yn=""
           case "$yn" in
             j | J | y | Y)
               mkdir -p "$dir" || {
@@ -380,11 +381,10 @@ while true; do
       ;;
     __KILL__*)
       # cr_pick_fzf (Ctrl-X) / cr_pick_numbered (k<n>) emit __KILL__<TAB>session.
-      # The session is the tab-suffix. Confirm before the (destructive) kill — like
-      # the mkdir confirm above, read from fd 0 (the /dev/tty dance is only needed
-      # after `tmux attach`, not after a pick), default No. Loop continues → redraw.
+      # The session is the tab-suffix. Confirm before the (destructive) kill, default No.
+      # Loop continues → redraw.
       session="${selection#*$'\t'}"
-      read -r -p "$(printf 'Session %s beenden? [j/N] ' "$session")" yn || yn=""
+      cr_answer -p "$(printf 'Session %s beenden? [j/N] ' "$session")" yn || yn=""
       case "$yn" in
         j | J | y | Y)
           cr_kill_session "$session" || {
@@ -400,7 +400,7 @@ while true; do
       # ending left a message, which fzf's alternate-screen redraw would wipe.
       rc=0
       cr_restart_interactive || rc=$?
-      [ "$rc" -eq 1 ] || read -r -p 'Weiter mit Enter ' _ || true
+      [ "$rc" -eq 1 ] || cr_answer -p 'Weiter mit Enter ' _ || true
       ;;
     *)
       # Re-attach to a running session: arm capture (it may predate this feature
