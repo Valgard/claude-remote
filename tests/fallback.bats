@@ -27,6 +27,45 @@ JSON
   [ -z "$output" ]
 }
 
+@test "--list and --attach fall back to tmux when abtop sees no session though claude runs" {
+  # Without a working ps abtop reports an empty list and exits 0; the menu then came up
+  # empty, without a word, while every session was still running.
+  cr_claude_pane lebt
+  printf '{ "sessions": [] }' >"$BATS_TEST_TMPDIR/none.json"
+  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/none.json"
+  run --separate-stderr claude-remote --list
+  [ "$status" -eq 0 ]
+  [ "$(cut -f1 <<<"$output")" = "lebt" ]
+  [ "$stderr" = "(abtop sieht keine Session — reduzierte Anzeige)" ]
+  attach_spy
+  run claude-remote --attach lebt </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t lebt" ]
+  [[ "$output" == *"(abtop sieht keine Session — nur tmux-Namen durchsucht)"* ]]
+}
+
+@test "--list falls back for a claude whose process has another name, too" {
+  # The native installer names the file after its version, a shim reports its interpreter.
+  # A session claude-remote launched is known by the pid in its name (the stub runs sleep).
+  cd "$BATS_TEST_TMPDIR"
+  sess="$(claude-remote --no-attach -l proj 2>/dev/null)"
+  [ "$($CR_TMUX display-message -p -t "$sess" '#{pane_current_command}')" != claude ]
+  printf '{ "sessions": [] }' >"$BATS_TEST_TMPDIR/none.json"
+  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/none.json"
+  run --separate-stderr claude-remote --list
+  [ "$(cut -f1 <<<"$output")" = "$sess" ]
+  [[ "$stderr" == *"abtop sieht keine Session"* ]]
+}
+
+@test "--list stays empty when abtop sees no session and no pane runs claude" {
+  $CR_TMUX new-session -d -s shell -- sh
+  printf '{ "sessions": [] }' >"$BATS_TEST_TMPDIR/none.json"
+  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/none.json"
+  run claude-remote --list
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
 @test "--list falls back to tmux session names when abtop fails" {
   cr_make_session standalone >/dev/null
   unset ABTOP_FIXTURE   # abtop stub now exits 1

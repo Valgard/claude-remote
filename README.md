@@ -263,7 +263,8 @@ in to Claude or to reach your local network. The note also names what helps at t
 Glyphs: `►` executing/thinking · `◐` waiting · `○` idle. On a terminal the glyph
 and context-% are colour-coded (green/yellow/red); `--list` output stays plain for
 scripting. Falls back to a plain `tmux list-sessions` output if `abtop` is not
-installed or produces no output.
+installed or produces no output, or reports no session although a pane runs `claude` (it
+does that when the `ps` it relies on does not work); a note names the reason.
 
 **Works locally and over SSH.** When invoked via the restricted `command=` key, SSH closes automatically when the user presses `q` (the picker exits → SSH session ends).
 

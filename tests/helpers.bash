@@ -223,6 +223,24 @@ exit 64")"
   echo "<string>$flag</string>" >"$CR_ANCHOR_PLIST"
 }
 
+# A pane whose foreground binary is literally named `claude`. tmux reads
+# pane_current_command from the process image (it follows symlinks and ignores
+# argv[0]), so a symlink named `claude` would still report the target's name —
+# hence the copy. The suite's fake-claude stub is unusable here for the same
+# reason: it ends in `exec sleep`, so its pane reports the sleep binary.
+# The copy must be verified before use: on a stock macOS `sleep` resolves to
+# /bin/sleep, an Apple *platform binary*, which is SIGKILLed when executed from
+# anywhere but its signed location — the pane would die instantly and the test
+# would fail with a confusing "no such pane" instead of a reason.
+cr_claude_pane() {
+  local name="$1" dir="${BATS_TEST_TMPDIR}/claudebin"
+  mkdir -p "$dir"
+  cp -f "$(command -v sleep)" "${dir}/claude" || skip "no copyable sleep binary"
+  chmod u+w "${dir}/claude" # sleep is mode 555; keep the helper re-callable
+  "${dir}/claude" 0 2>/dev/null || skip "copied sleep is killed here (Apple platform binary) — needs e.g. brew coreutils"
+  ${CR_TMUX} new-session -d -s "$name" -- "${dir}/claude" 60
+}
+
 # agent_stub <body>: a launchctl stand-in whose `print` succeeds (the agent is loaded,
 # so the restart's preflight passes) and whose other calls (the kickstart) run <body>.
 agent_stub() {

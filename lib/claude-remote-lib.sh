@@ -2165,14 +2165,26 @@ cr_filter_menu() {
 }
 
 # cr_session_rows -> the resolved S/N stream (cr_join + cr_resolve_titles) of the live
-# sessions; nothing when abtop sees no claude session. Returns 1 exactly when
-# cr_abtop_sessions fails (abtop missing or failing, or its output unusable), which is
-# the caller's cue for the plain fallback — the explicit
-# `return 0` keeps a downstream stage's status from being mistaken for that.
+# sessions; nothing when there is no claude session. Two statuses are the caller's cue for
+# the plain fallback: 1 exactly when cr_abtop_sessions fails (abtop missing or failing, or
+# its output unusable), 2 when abtop reports no session although a pane runs claude or a
+# session of ours exists. It does that, with exit 0 and no word, when the `ps` it relies on
+# does not work. The
+# explicit `return 0` keeps a downstream stage's status from being mistaken for either.
 cr_session_rows() {
   local abtop_rows
   abtop_rows="$(cr_abtop_sessions)" || return 1
-  [ -z "$abtop_rows" ] && return 0
+  if [ -z "$abtop_rows" ]; then
+    # tmux asks the kernel, not ps. The pid in the name is cr_launch's: it finds a claude
+    # whose process is called otherwise (the native installer names the file after its
+    # version). Not `| grep -q`: that ends the pipe early, and under pipefail tmux's SIGPIPE
+    # would turn the answer round.
+    # shellcheck disable=SC2086
+    case "$($CR_TMUX list-panes -a -F "#{||:$(cr_tmux_claude_pane_cond),#{m:*-#{pane_pid},#{session_name}}}" 2>/dev/null)" in
+      *1*) return 2 ;;
+    esac
+    return 0
+  fi
   printf '%s\n' "$abtop_rows" | cr_join <(cr_pane_map) | cr_resolve_titles <(cr_pane_titles)
   return 0
 }
@@ -2193,17 +2205,26 @@ cr_plain_session_lines() {
 _cr_tag() { LC_ALL=C sed "s/^/$1"$'\t'"/"; }
 _cr_untag() { LC_ALL=C sed -n "s/^$1"$'\t'"//p"; }
 
+# _cr_abtop_problem <status>: why cr_session_rows returned <status>, for the notes.
+_cr_abtop_problem() {
+  case $1 in
+    2) echo "abtop sieht keine Session" ;;
+    *) echo "abtop nicht verfügbar" ;;
+  esac
+}
+
 # _cr_tagged_menu: the menu in one stream, its entries tagged M, its footnote F.
 _cr_tagged_menu() {
-  local joined
-  if joined="$(cr_session_rows)"; then
+  local joined rc=0
+  joined="$(cr_session_rows)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
     [ -n "$joined" ] || return 0
     printf '%s\n' "$joined" | cr_format_rows | _cr_tag M
     printf '%s\n' "$joined" | cr_footnote | _cr_tag F
   else
     # Two identical columns keep the "session<TAB>display" contract the loop expects.
     cr_plain_session_lines | _cr_tag M
-    echo "(abtop nicht verfügbar — reduzierte Anzeige)" | _cr_tag F
+    echo "($(_cr_abtop_problem "$rc") — reduzierte Anzeige)" | _cr_tag F
   fi
 }
 
@@ -2257,8 +2278,9 @@ cr_shell_quote() {
 #   name may belong to a session the plain list cannot name; an exact hit says that it
 #   was found without abtop, since the plain list holds any tmux session, not just Claude.
 cr_attach_lookup() {
-  local rows verdict
-  if rows="$(cr_session_rows)"; then
+  local rows verdict rc=0
+  rows="$(cr_session_rows)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
     verdict="$(printf '%s\n' "$rows" | cr_session_names | cr_find_session "$1")"
     if [ "$verdict" = none ]; then
       printf '%s\n' "$rows" | cr_footnote >&2
@@ -2267,7 +2289,7 @@ cr_attach_lookup() {
   else
     verdict="$(cr_plain_session_lines | cr_find_session "$1")"
     case "$verdict" in
-      exact*) echo "(abtop nicht verfügbar — nur tmux-Namen durchsucht)" >&2 ;;
+      exact*) echo "($(_cr_abtop_problem "$rc") — nur tmux-Namen durchsucht)" >&2 ;;
       none) verdict=ambiguous ;;
     esac
   fi
