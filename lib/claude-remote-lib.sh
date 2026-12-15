@@ -15,6 +15,9 @@
 : "${CR_PGREP:=pgrep}"
 : "${CR_LAUNCHCTL:=launchctl}"
 : "${CR_ANCHOR_LABEL:=de.valgard.claude-remote-anchor}"
+# Where install.sh puts the anchor's LaunchAgent; while it exists, the anchor is expected
+# to run (cr_anchor_warning).
+: "${CR_ANCHOR_PLIST:=${HOME:-~}/Library/LaunchAgents/${CR_ANCHOR_LABEL}.plist}"
 # Seconds cr_start_anchor waits for the replacement server; must exceed the
 # LaunchAgent's StartInterval (CR_ANCHOR_INTERVAL, 60) so one retry tick fits.
 : "${CR_ANCHOR_WAIT:=90}"
@@ -551,6 +554,100 @@ cr_ensure_anchor() {
   # shellcheck disable=SC2086
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
 }
+
+# _cr_anchor_state: 0 while the anchor session exists, 1 when no server runs at all, 2 when
+# a server runs without the anchor, 3 when tmux fails in another way (not installed, access
+# to the socket denied), with its message in _CR_TMUX_ERR. Before blaming the server it
+# asks once more, since the anchor's own birth makes a server exist between the two checks.
+# `=` makes the match exact; a plain -t would also accept a session merely prefixed by the
+# anchor's name. tmux words a missing socket and one left behind by a dead server
+# differently; "can't find session" without a server means that it ended in between.
+_cr_anchor_state() {
+  # shellcheck disable=SC2086
+  _CR_TMUX_ERR="$($CR_TMUX has-session -t "=$CR_ANCHOR" 2>&1)" && return 0
+  if cr_server_pid >/dev/null; then
+    # shellcheck disable=SC2086
+    $CR_TMUX has-session -t "=$CR_ANCHOR" 2>/dev/null && return 0
+    return 2
+  fi
+  case $_CR_TMUX_ERR in
+    "error connecting to "*"(No such file or directory)"* | "no server running on "* | "can't find session"*) return 1 ;;
+  esac
+  return 3
+}
+
+# _cr_anchor_app_works: 0 when, as far as can be seen, the loaded agent can bring up the
+# anchor: its app is in place and the app's supervisor runs (launchd starts it every minute,
+# so one that does not run cannot), or it is the fallback agent without an app
+# (--ensure-anchor), which leaves no process, but whose exit code tells: it succeeds while
+# any server runs. Not seen: a supervisor whose births fail.
+_cr_anchor_app_works() {
+  local app agent
+  if grep -q -e '--ensure-anchor' "$CR_ANCHOR_PLIST"; then
+    # Not `! launchctl … | grep -q`: grep stops reading at its hit, and launchctl's death by
+    # SIGPIPE would then, under pipefail, turn the answer round.
+    agent="$("$CR_LAUNCHCTL" print "gui/$(id -u)/$CR_ANCHOR_LABEL" 2>/dev/null)" || return 1
+    case $agent in *"last exit code = "[1-9]*) return 1 ;; esac
+    return 0
+  fi
+  app="$(sed -n 's|.*<string>\(.*\.app\)</string>.*|\1|p' "$CR_ANCHOR_PLIST")"
+  [ -d "$app" ] && [ -n "$(_cr_supervisor_pids)" ]
+}
+
+# cr_anchor_warning: what to tell the user while the anchor is missing; nothing when it
+# runs or no agent is installed to start it. It looks at the result, whether the session
+# exists, not at one of the causes (a failed birth, a dead app, a server that came first),
+# none of which is reported anywhere. The agent's own exit code says nothing, since `open`
+# gets no answer from the running app (-1712) and exits 1 on a healthy anchor as well.
+# - The advice has to work where it is shown. A restart ends every session before the
+#   anchor can bring a server back, so it is recommended only where the anchor can come up;
+#   and a session started while no server runs creates one, which keeps the anchor away.
+# - TMUX unset, as the restart does: the warning is about the server the restart acts on,
+#   not about a foreign one the caller sits in.
+# - Lines stay within the 77 columns fzf shows of a header line on an 80-column terminal;
+#   it cuts a longer one off. The keys are named here because the line that lists them is
+#   cut before Ctrl-T there.
+cr_anchor_warning() (
+  unset TMUX
+  [ -f "$CR_ANCHOR_PLIST" ] || return 0
+  domain="gui/$(id -u)" loaded=1 state=0
+  _cr_anchor_state || state=$?
+  case $state in
+    0) return 0 ;;
+    3)
+      # A missing program by name: bash's own message has this file's path in front, and
+      # fzf would cut the reason off. tmux's is as long as a line can be, so no indent.
+      command -v "${CR_TMUX%% *}" >/dev/null 2>&1 || _CR_TMUX_ERR="${CR_TMUX%% *} nicht gefunden"
+      echo "⚠️  tmux antwortet nicht, die Sessions lassen sich nicht auflisten:"
+      echo "$_CR_TMUX_ERR"
+      return 0
+      ;;
+  esac
+  # No gui domain: nobody is logged in at the Mac, so there is nothing to load the agent.
+  if ! "$CR_LAUNCHCTL" print "$domain" >/dev/null 2>&1; then
+    echo "⚠️  Anchor fehlt – er startet erst, wenn du am Mac angemeldet bist."
+    if [ "$state" -eq 1 ]; then
+      echo "    Bis dahin keine neue Session starten, sonst kommt er nicht von selbst."
+    else
+      # Whether the agent can bring it up shows only then, so no restart is promised.
+      echo "    Danach erneut nachsehen: Ctrl-R (oder r) bzw. claude-remote --list."
+    fi
+    return 0
+  fi
+  "$CR_LAUNCHCTL" print "$domain/$CR_ANCHOR_LABEL" >/dev/null 2>&1 || loaded=0
+  if [ "$loaded" -eq 1 ] && [ "$state" -eq 1 ]; then
+    echo "⚠️  Anchor läuft noch nicht – kurz warten, dann Ctrl-R (oder r)."
+    echo "    Bis dahin keine neue Session starten, sonst kommt er nicht von selbst."
+    echo "    Fehlt er nach einer Minute noch: am Mac install.sh erneut ausführen."
+    return 0
+  fi
+  echo "⚠️  Anchor fehlt – neue Sessions evtl. ohne Schlüsselbund und LAN."
+  if [ "$loaded" -eq 1 ] && _cr_anchor_app_works; then
+    echo "    Abhilfe: im Menü Ctrl-T (oder s), im Terminal claude-remote --restart."
+  else
+    echo "    Er startet nicht. Bleibt das so: am Mac install.sh erneut ausführen."
+  fi
+)
 
 # --- server restart ---------------------------------------------------------------
 
@@ -1526,19 +1623,14 @@ _cr_save_outside_note() {
 # waits, polling once per second, since right after login the LaunchAgent may not have
 # started the anchor yet. A server without the anchor ends the wait at once: the anchor
 # app only births the anchor when no server runs, so it will not appear while that
-# server runs. Before blaming the server it asks once more, since the anchor's own birth
-# makes a server exist between the two checks. `=` makes the match exact; a plain -t
-# would also accept a session merely prefixed by the anchor's name.
+# server runs.
 _cr_await_anchor() {
-  local i=0
+  local i=0 rc
   while :; do
-    # shellcheck disable=SC2086
-    $CR_TMUX has-session -t "=$CR_ANCHOR" 2>/dev/null && return 0
-    if cr_server_pid >/dev/null; then
-      # shellcheck disable=SC2086
-      $CR_TMUX has-session -t "=$CR_ANCHOR" 2>/dev/null && return 0
-      return 2
-    fi
+    rc=0
+    _cr_anchor_state || rc=$?
+    # 3, tmux failing, may pass as well as "no server yet".
+    case $rc in 0 | 2) return "$rc" ;; esac
     [ "$i" -gt 0 ] || echo "Warte auf den Anchor-Server (bis zu ${CR_ANCHOR_WAIT} s) …"
     [ "$i" -lt "$CR_ANCHOR_WAIT" ] || return 1
     sleep 1
@@ -2089,30 +2181,53 @@ cr_plain_session_lines() {
     awk -F'\t' -v anchor="$CR_ANCHOR" '$1 != anchor'
 }
 
-# cr_read_menu: sets CR_MENU to the "session<TAB>display" lines of the attachable sessions
-# and CR_FOOTNOTE to the note that goes with them, each empty when there is none. Falls
-# back to a raw tmux session list if abtop is unavailable. Through variables, because the
-# picker needs the two apart and a temporary file to tell them apart by is what a full disk
-# refuses: the menu then came up empty, as if no session were running.
-cr_read_menu() {
+# _cr_tag <letter> / _cr_untag <letter>: put "<letter><TAB>" in front of each line of
+# stdin / print the lines that carry it, without it. In the C locale, where a sed cannot
+# stumble over an invalid byte.
+_cr_tag() { LC_ALL=C sed "s/^/$1"$'\t'"/"; }
+_cr_untag() { LC_ALL=C sed -n "s/^$1"$'\t'"//p"; }
+
+# _cr_tagged_menu: the menu in one stream, its entries tagged M, its footnote F.
+_cr_tagged_menu() {
   local joined
-  CR_MENU="" CR_FOOTNOTE=""
   if joined="$(cr_session_rows)"; then
     [ -n "$joined" ] || return 0
-    CR_MENU="$(printf '%s\n' "$joined" | cr_format_rows)"
-    CR_FOOTNOTE="$(printf '%s\n' "$joined" | cr_footnote)"
+    printf '%s\n' "$joined" | cr_format_rows | _cr_tag M
+    printf '%s\n' "$joined" | cr_footnote | _cr_tag F
   else
     # Two identical columns keep the "session<TAB>display" contract the loop expects.
-    CR_MENU="$(cr_plain_session_lines)"
-    CR_FOOTNOTE="(abtop nicht verfügbar — reduzierte Anzeige)"
+    cr_plain_session_lines | _cr_tag M
+    echo "(abtop nicht verfügbar — reduzierte Anzeige)" | _cr_tag F
   fi
 }
 
-# cr_menu_lines: cr_read_menu's lines on stdout and its footnote on stderr, for --list.
-# Prints nothing when there is neither.
+# cr_read_menu: sets CR_MENU to the "session<TAB>display" lines of the attachable sessions,
+# CR_FOOTNOTE to the note that goes with them and CR_WARNING to cr_anchor_warning's, which
+# the pick functions show above the entries; each is empty when there is none. Falls
+# back to a raw tmux session list if abtop is unavailable. What goes wrong meanwhile (awk,
+# jq, bash itself) joins the footnote: on the terminal fzf would cover it, and the list
+# would come up short or empty without a word. One tagged stream and not two files,
+# because a full disk refuses the files, and an empty menu then looks as if no session
+# were running. The anchor is asked last: abtop takes a second or two to answer.
+cr_read_menu() {
+  local all
+  # The errors are collected first: written while the entries are, a full buffer ends in the
+  # middle of a line and glues the next entry to it.
+  all="$(_cr_tagged_menu 2> >(
+    errors="$(cat)"
+    [ -z "$errors" ] || printf '%s\n' "$errors" | _cr_tag F
+  ))"
+  CR_MENU="$(printf '%s\n' "$all" | _cr_untag M)"
+  CR_FOOTNOTE="$(printf '%s\n' "$all" | _cr_untag F)"
+  CR_WARNING="$(cr_anchor_warning)"
+}
+
+# cr_menu_lines: cr_read_menu's lines on stdout, its warning and footnote on stderr, for
+# --list. Prints nothing when there is none of them.
 cr_menu_lines() {
-  local CR_MENU CR_FOOTNOTE
+  local CR_MENU CR_FOOTNOTE CR_WARNING
   cr_read_menu
+  [ -z "$CR_WARNING" ] || printf '%s\n' "$CR_WARNING" >&2
   [ -z "$CR_MENU" ] || printf '%s\n' "$CR_MENU"
   [ -z "$CR_FOOTNOTE" ] || printf '%s\n' "$CR_FOOTNOTE" >&2
 }
@@ -2325,12 +2440,14 @@ cr_ensure_utf8_locale() {
 # Renders a numbered menu on STDERR, reads one choice from stdin, and echoes a
 # selection TOKEN on stdout: a tmux session name, __NEW__, __QUIT__, __RELOAD__
 # (re-fetch the session list), __KILL__<TAB>session (typing k<n> kills entry n),
-# __RESTART__ (typing s), or __NONE__ (invalid input -> caller redraws). Menu lines are "session<TAB>display".
+# __RESTART__ (typing s), or __NONE__ (invalid input -> caller redraws). Menu lines are
+# "session<TAB>display". CR_WARNING, when set, stands above them (see cr_read_menu).
 cr_pick_numbered() {
   local footnote="$1"
   shift
   local menu=("$@") i=1 line choice newidx kidx
   {
+    [ -z "${CR_WARNING:-}" ] || printf '%s\n' "$CR_WARNING"
     echo "Claude-Sessions:"
     for line in "${menu[@]:-}"; do
       [ -z "$line" ] && continue
@@ -2396,8 +2513,9 @@ cr_term_rows() {
 # field 1. With --expect=ctrl-r,ctrl-x,ctrl-t, fzf prints the pressed key on line 1 (empty
 # for a plain Enter) and the selected line on line 2 — so Ctrl-X carries the
 # highlighted target along, exactly like Enter does for attach.
-# The footnote goes into the header while it takes up to a third of the screen, else into
-# a scrollable pane of that size below the menu. fzf neither scrolls nor limits a header:
+# CR_WARNING, when set, goes into the header (see cr_read_menu).
+# The footnote goes into the header while it takes, together with the warning, up to a
+# third of the screen, else into a scrollable pane of that size below the menu. fzf neither scrolls nor limits a header:
 # a long one pushes every entry off the screen while Enter still picks the invisible one,
 # and its own end is cut. The pane's command prints CR_FZF_OUTSIDE, so no text of it is
 # ever parsed by a shell, and runs in sh rather than the login shell. `~1` keeps the
@@ -2410,9 +2528,11 @@ cr_pick_fzf() {
   local opts=(--ansi --delimiter=$'\t' --with-nth='2..' --prompt='Session> ' --reverse
     --no-multi --expect='ctrl-r,ctrl-x,ctrl-t')
   local rows
+  # The warning always stays in the header, next to the entries, so it counts as well.
+  [ -z "${CR_WARNING:-}" ] || header="${header}"$'\n'"${CR_WARNING}"
   # Not by stripping all but the newlines with ${…//…/}: bash 3.2 takes seconds for that.
-  rows="$(printf '%s\n' "$footnote" | wc -l)"
-  if [ $((rows * 3)) -gt "$(cr_term_rows)" ]; then
+  rows="$(printf '%s\n' "${CR_WARNING:+$CR_WARNING$'\n'}$footnote" | wc -l)"
+  if [ -n "$footnote" ] && [ $((rows * 3)) -gt "$(cr_term_rows)" ]; then
     # shellcheck disable=SC2016 # expanded by the pane's sh, not here
     opts+=(--preview='printf "%s\n" "$CR_FZF_OUTSIDE"'
       --preview-window='default,down,33%,border-top,~1'

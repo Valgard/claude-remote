@@ -277,15 +277,16 @@ fi
 # Uses fzf when available and stdout is a terminal; otherwise a numbered menu.
 # Interactive output goes to a terminal, so colourise (fzf gets --ansi; the numbered
 # menu prints to the terminal directly). --list stays plain (CR_COLOR unset).
-# Needs no temporary file, so a full disk does not cut the user off from their sessions:
-# no mktemp here, and process substitutions instead of here-strings, for which bash 3.2
-# (the one an SSH forced command finds) writes a file.
+# Listing, choosing and attaching need no temporary file, so a full disk does not cut the
+# user off from their sessions: no mktemp here, and process substitutions instead of
+# here-strings, for which bash 3.2 (the one an SSH forced command finds) writes a file.
+# Only the restart needs one, its snapshot, and refuses without it.
 export CR_COLOR=1
 while true; do
   # Reap stale post-exit captures (drain no longer deletes, so several clients of
   # a multi-client session can each read it; old files are cleaned out of band).
   cr_reap_exit_files
-  cr_read_menu # -> CR_MENU, CR_FOOTNOTE
+  cr_read_menu # -> CR_MENU, CR_FOOTNOTE, and CR_WARNING, which the pick functions read
   # An undecided --attach narrows the first draw to its candidates. Should none of them
   # be listed any more (ended meanwhile), the whole list shows rather than an empty one.
   if [ -n "$pick_only" ]; then
@@ -311,7 +312,7 @@ while true; do
 
   case "$selection" in
     __QUIT__ | "") exit 0 ;;
-    __NONE__ | __RELOAD__) : ;; # invalid choice or refresh → redraw (re-runs cr_menu_lines)
+    __NONE__ | __RELOAD__) : ;; # invalid choice or refresh → redraw (re-runs cr_read_menu)
     __NEW__)
       # `read -e` enables readline line editing: arrow keys move within the line
       # (over SSH from e.g. an iPad the cursor keys otherwise leak raw ESC[C/ESC[D

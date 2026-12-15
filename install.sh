@@ -61,8 +61,7 @@ esac
 # unavailable.
 if command -v launchctl >/dev/null 2>&1; then
   AGENT_LABEL="$CR_ANCHOR_LABEL"
-  AGENT_DIR="${HOME}/Library/LaunchAgents"
-  AGENT_PLIST="${AGENT_DIR}/${AGENT_LABEL}.plist"
+  AGENT_PLIST="$CR_ANCHOR_PLIST"
   AGENT_INTERVAL="${CR_ANCHOR_INTERVAL:-60}"
   APP_DIR="${HOME}/Applications/ClaudeRemoteAnchor.app"
   STUB_SRC="${HERE}/anchor-app/cr-anchor-stub.c"
@@ -83,7 +82,7 @@ if command -v launchctl >/dev/null 2>&1; then
     AGENT_PROG_B="--ensure-anchor"
   fi
 
-  mkdir -p "$AGENT_DIR"
+  mkdir -p "$(dirname "$AGENT_PLIST")"
   cr_anchor_plist "$AGENT_LABEL" "$AGENT_PROG_A" "$AGENT_PROG_B" "$AGENT_INTERVAL" >"$AGENT_PLIST"
   launchctl bootout "gui/$(id -u)/${AGENT_LABEL}" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST" 2>/dev/null || true

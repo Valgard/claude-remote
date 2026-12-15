@@ -141,7 +141,7 @@ Launches Claude Code in a fresh, named tmux session and attaches to it. The flag
 | `--` | Everything after this is forwarded to `claude` as-is. |
 | `--pick` | Open the [picker](#the-picker). |
 | `-a NAME` / `--attach NAME` | Attach straight to a running session (see [Attaching by name](#attaching-by-name)). |
-| `--list` | Print the menu non-interactively, one `session<TAB>display` line per attachable session, and start nothing. Useful for scripting or debugging. Notes — the Claude sessions running outside claude-remote, or that `abtop` is unavailable — go to stderr (not stdout). The exit status of a listing is always 0, so an empty list does not tell "no sessions" apart from "tmux could not be queried". |
+| `--list` | Print the menu non-interactively, one `session<TAB>display` line per attachable session, and start nothing. Useful for scripting or debugging. Notes — the Claude sessions running outside claude-remote, that `abtop` is unavailable, or that the anchor is missing — go to stderr (not stdout). The exit status of a listing is always 0, so an empty list does not tell "no sessions" apart from "tmux could not be queried". |
 | `--restart` | Restart the tmux server and restore every restorable session, as the picker's `Ctrl-T` does; it names the others before asking (see [Restarting the server](#restarting-the-server)). |
 | `--save` | Save every session for a later `--restore` and stop nothing, e.g. before restarting the Mac (see [Keeping sessions across a Mac restart](#keeping-sessions-across-a-mac-restart)). |
 | `--restore [SNAPSHOT_FILE]` | Bring the saved sessions back, or those of a restart snapshot. |
@@ -249,6 +249,16 @@ With `fzf`, a list that would take more than a third of the screen moves into a 
 its own below the sessions, so it never hides the ones you can attach. Scroll it by half a
 page with `Ctrl-F` and `Ctrl-B`, or line by line with `Shift-↓` and `Shift-↑`; moving in
 the menu takes it back to the top.
+
+If the anchor that `install.sh` set up is missing (see [Install](#install)), the picker says
+so above the sessions, and `--list` on stderr: a session you start then may be unable to log
+in to Claude or to reach your local network. The note also names what helps at that moment:
+
+- While a tmux server runs, `Ctrl-T` in the menu (`s` in the numbered one) or
+  `claude-remote --restart` brings the anchor back.
+- Without one, e.g. after a Mac restart, it comes by itself within a minute of your login at
+  the Mac. Start no session before that, since the anchor only comes while no server runs.
+- If it cannot start at all, run `install.sh` again at the Mac.
 
 Glyphs: `►` executing/thinking · `◐` waiting · `○` idle. On a terminal the glyph
 and context-% are colour-coded (green/yellow/red); `--list` output stays plain for

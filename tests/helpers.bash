@@ -16,7 +16,7 @@ cr_setup() {
   CR_SOCKET_FILE="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/${CR_SOCKET}"
   CR_REAL_TMUX="$(command -v tmux)"
   export CR_ABTOP="${REPO_ROOT}/tests/fixtures/abtop-stub"
-  # Isolate the transcript lookup too: without this, any test driving cr_menu_lines
+  # Isolate the transcript lookup too: without this, any test driving the menu or --list
   # probes the developer's real ~/.claude/projects (~100 dirs). Harmless only as long
   # as no fixture carries a session_id — pin it here rather than per test file.
   export CR_PROJECTS_DIR="${BATS_TEST_TMPDIR}/projects"
@@ -35,6 +35,10 @@ cr_setup() {
   # Never reach the real anchor: pgrep/launchctl are pinned to `true`; tests that need a
   # working one install a `stub`. CR_ANCHOR_WAIT keeps the give-up path short.
   export CR_PGREP=true CR_LAUNCHCTL=true CR_ANCHOR_WAIT=2
+  # The developer's own anchor agent is none of the tests' business. This file does not
+  # exist, so no menu warns that the test's server has no anchor; the tests of that warning
+  # create it.
+  export CR_ANCHOR_PLIST="$BATS_TEST_TMPDIR/anchor-agent.plist"
   # Restart state (snapshot dir) stays in the test's tmp dir; the post-launch settle
   # is 1 s so the restore tests stay quick.
   export CR_RESTART_DIR="$BATS_TEST_TMPDIR" CR_RESTORE_SETTLE=1
@@ -141,8 +145,8 @@ cr_make_session() {
 }
 
 # Put a spy in abtop's place: it leaves "$ABTOP_SPY_MARK" behind when called and fails
-# like a missing abtop. The menu and --attach query abtop before anything else, so a run
-# that reached either leaves the mark.
+# like a missing abtop. The menu and --attach always query abtop, so a run that reached
+# either leaves the mark.
 cr_abtop_spy() {
   local spy="$BATS_TEST_TMPDIR/abtop-spy"
   export ABTOP_SPY_MARK="$spy.called"
@@ -182,6 +186,41 @@ one_session() {
     "$pid" >"$BATS_TEST_TMPDIR/abtop.json"
   export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/abtop.json"
   attach_spy
+}
+
+# agent_installed [loaded|unloaded|logged-out] [app|no-app|script|script-fails]: the
+# anchor's LaunchAgent is set up; what launchctl says of it, and whether the anchor app's
+# supervisor runs (script: the fallback agent without an app, which has none, and whose
+# last run succeeded or failed).
+agent_installed() {
+  local agent=0 domain=0 last=1 flag="$BATS_TEST_TMPDIR/ClaudeRemoteAnchor.app"
+  mkdir -p "$flag"
+  case ${1:-loaded} in
+    unloaded) agent=113 ;;
+    logged-out) agent=112 domain=112 ;;
+  esac
+  CR_LAUNCHCTL="$(stub launchctl "case \"\$1 \$2\" in
+  'print gui/'*/*)
+    echo '	last exit code = '\$(cat '$BATS_TEST_TMPDIR/last-exit')
+    [ $agent -eq 0 ] || exit $agent
+    # More than a pipe holds, and dying of SIGPIPE itself, as a real launchctl would.
+    exec seq 1 20000 ;;
+  'print gui/'*) exit $domain ;;
+esac
+exit 64")"
+  export CR_LAUNCHCTL
+  case ${2:-app} in
+    app)
+      CR_PGREP="$(stub pgrep 'echo 4711')"
+      export CR_PGREP
+      echo 'bash /x/bin/claude-remote-pick --supervise-anchor' >"$FAKE_PS_DIR/4711.args"
+      ;;
+    script) flag=--ensure-anchor last=0 ;;
+    script-fails) flag=--ensure-anchor last=127 ;;
+  esac
+  # 1 with the app even while all is well: see cr_anchor_warning.
+  echo "$last" >"$BATS_TEST_TMPDIR/last-exit"
+  echo "<string>$flag</string>" >"$CR_ANCHOR_PLIST"
 }
 
 # agent_stub <body>: a launchctl stand-in whose `print` succeeds (the agent is loaded,

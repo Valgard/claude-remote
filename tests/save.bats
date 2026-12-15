@@ -478,6 +478,22 @@ exit \$rc")"
   [ "$status" -eq 0 ]
 }
 
+@test "the wait for the anchor outlasts a tmux that fails for a moment" {
+  # "lost server" and the like say nothing about the anchor, so the wait goes on.
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  local real="$CR_TMUX" marker="$BATS_TEST_TMPDIR/failed"
+  export CR_TMUX="$(stub tmux-hiccup "if [ ! -e '$marker' ]; then
+  [ \"\$1\" = display-message ] && : >'$marker'
+  echo 'lost server' >&2
+  exit 1
+fi
+exec $real \"\$@\"")"
+  run _cr_await_anchor
+  export CR_TMUX="$real"
+  [ -e "$marker" ]
+  [ "$status" -eq 0 ]
+}
+
 @test "--restore without a server after the wait names the LaunchAgent" {
   row proj-11 11 /tmp ok "" S1 idle "" "" "" >"$f"
   run env -u TMUX claude-remote --restore "$f"

@@ -258,7 +258,7 @@ title_of() { printf '%s' "${1##*$'\t'}"; }
 }
 
 @test "cr_resolve_titles accepts a process substitution as its map" {
-  # How cr_menu_lines actually calls it. /dev/fd/N is a pipe, so a `-f` test would
+  # How cr_session_rows actually calls it. /dev/fd/N is a pipe, so a `-f` test would
   # reject it and silently disable tier 1 in production while file-based tests
   # stayed green.
   source "$LIB"

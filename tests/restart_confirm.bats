@@ -208,7 +208,7 @@ nothing_stopped() {
 @test "picker: a fresh snapshot that fails after j stops nothing" {
   # cr_restart_confirm returns 2 and leaves CR_RESTART_SNAP empty; only rc 0 may reach
   # cr_restart_execute. A mktemp that fails the SECOND restart snapshot (the re-check
-  # after "j") drives that path; the loop's own `mktemp -d` passes through.
+  # after "j") drives that path; the first one passes through.
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
   cr_make_session proj-1 >/dev/null
   server=$(cr_server_pid)
