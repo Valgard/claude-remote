@@ -298,6 +298,8 @@ fi
 # here-strings, for which bash 3.2 (the one an SSH forced command finds) writes a file.
 # Only the restart needs one, its snapshot, and refuses without it.
 export CR_COLOR=1
+use_fzf=""
+if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then use_fzf=1; fi
 while true; do
   # Reap stale post-exit captures (drain no longer deletes, so several clients of
   # a multi-client session can each read it; old files are cleaned out of band).
@@ -320,10 +322,17 @@ while true; do
   else
     pick_args=("$CR_FOOTNOTE")
   fi
-  if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then
-    selection="$(cr_pick_fzf "${pick_args[@]}")"
-  else
-    selection="$(cr_pick_numbered "${pick_args[@]}")"
+  if [ -n "$use_fzf" ]; then
+    rc=0
+    selection="$(cr_pick_fzf "${pick_args[@]}")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      # Not the same as ESC: ending here would close the iPad's connection.
+      echo "(fzf ist ausgefallen, Status $rc — weiter mit dem einfachen Menü)" >&2
+      use_fzf=""
+    fi
+  fi
+  if [ -z "$use_fzf" ]; then
+    selection="$(cr_pick_numbered "${pick_args[@]}")" || exit 0 # end of the input
   fi
 
   case "$selection" in

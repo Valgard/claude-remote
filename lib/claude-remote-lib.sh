@@ -2480,7 +2480,11 @@ cr_ensure_utf8_locale() {
 # Renders a numbered menu on STDERR, reads one choice from stdin, and echoes a
 # selection TOKEN on stdout: a tmux session name, __NEW__, __QUIT__, __RELOAD__
 # (re-fetch the session list), __KILL__<TAB>session (typing k<n> kills entry n),
-# __RESTART__ (typing s), or __NONE__ (invalid input -> caller redraws). Menu lines are
+# __RESTART__ (typing s), or __NONE__ (invalid input -> caller redraws). Returns 1 at the
+# end of the input, e.g. when the terminal is gone: a status and no token, because bash 3.2
+# keeps what it could not print to a dead stderr and puts it in front of the next output,
+# and a token behind a whole menu matches none, so the caller would go on for ever. Menu
+# lines are
 # "session<TAB>display". CR_WARNING, when set, stands above them (see cr_read_menu).
 cr_pick_numbered() {
   local footnote="$1"
@@ -2503,10 +2507,7 @@ cr_pick_numbered() {
     printf "Auswahl: "
   } >&2
   newidx="$i"
-  read -r choice || {
-    echo "__QUIT__"
-    return 0
-  }
+  read -r choice || return 1
   case "$choice" in
     q | Q) echo "__QUIT__" ;;
     r | R) echo "__RELOAD__" ;;
@@ -2554,13 +2555,12 @@ cr_term_rows() {
 # for a plain Enter) and the selected line on line 2 — so Ctrl-X carries the
 # highlighted target along, exactly like Enter does for attach.
 # CR_WARNING, when set, goes into the header (see cr_read_menu).
-# The footnote goes into the header while it takes, together with the warning, up to a
-# third of the screen, else into a scrollable pane of that size below the menu. fzf neither scrolls nor limits a header:
-# a long one pushes every entry off the screen while Enter still picks the invisible one,
-# and its own end is cut. The pane's command prints CR_FZF_OUTSIDE, so no text of it is
-# ever parsed by a shell, and runs in sh rather than the login shell. `~1` keeps the
-# heading in place while the rest scrolls; a full page would therefore skip one row each
-# time (fzf scrolls by the pane's height, heading included), so the keys go by half pages.
+# Returns fzf's status, without a token, when fzf itself failed (it cannot start, or died),
+# so that the caller can tell that from ESC and show the numbered menu instead. Killed, fzf
+# leaves the terminal as it was using it: raw, so that Enter ends no line, without an echo,
+# on the alternate screen and reporting the mouse; so that is put back first, but only
+# where it is raw: otherwise fzf is gone properly, and leaving an alternate screen nobody
+# is on moves the cursor up, so that the menu would cover what fzf said.
 cr_pick_fzf() {
   local footnote="$1"
   shift
@@ -2584,9 +2584,24 @@ cr_pick_fzf() {
   local lines=()
   [ "$#" -gt 0 ] && lines=("$@")
   lines+=("__NEW__"$'\t'"＋ neue Session")
-  local out key chosen sess
-  out="$(printf '%s\n' "${lines[@]}" |
-    CR_FZF_OUTSIDE="$footnote" SHELL=/bin/sh fzf "${opts[@]}" --header="$header")" || true
+  local out key chosen sess rc=0
+  # Not through a pipe: its status could be the printf's.
+  out="$(CR_FZF_OUTSIDE="$footnote" SHELL=/bin/sh fzf "${opts[@]}" --header="$header" \
+    < <(printf '%s\n' "${lines[@]}"))" || rc=$?
+  case $rc in
+    0 | 1 | 130) ;; # chosen, nothing matches, ESC or Ctrl-C
+    *)
+      case "$({ stty -a </dev/tty; } 2>/dev/null)" in
+        *-icanon*)
+          {
+            stty sane
+            printf '\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?2004l\033[?1049l\033[?25h'
+          } </dev/tty >/dev/tty 2>/dev/null || true
+          ;;
+      esac
+      return "$rc"
+      ;;
+  esac
   # Not a here-string: bash 3.2 writes a temporary file for one, and a full disk would
   # turn the choice into "quit".
   {

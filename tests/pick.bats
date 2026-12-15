@@ -116,6 +116,15 @@ STUB
   [ "$output" = "__NONE__" ]
 }
 
+@test "cr_pick_numbered: the end of the input is a status, not only a token" {
+  # With a dead stderr bash 3.2 keeps the menu in its buffer and prints it in front of the
+  # token, which then matches none.
+  for sh in /bin/bash bash; do
+    run "$sh" -c "source '$LIB'; exec 2</dev/null; cr_pick_numbered '' \$'a\tA' </dev/null"
+    [ "$status" -eq 1 ]
+  done
+}
+
 @test "cr_pick_numbered: s returns __RESTART__ (restart the server)" {
   run bash -c "source '$LIB'; echo s | cr_pick_numbered '' \$'a\tA' 2>/dev/null"
   [ "$status" -eq 0 ]

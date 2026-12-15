@@ -41,6 +41,61 @@ readable() {
   cr_await 5 shows 'Session>'
 }
 
+# --- fzf fails ---------------------------------------------------------------------------
+
+@test "fzf that cannot start gives way to the numbered menu, for good" {
+  # It looked like ESC: the picker ended, and with it the iPad's connection.
+  one_session
+  stub fzf "echo x >>'$BATS_TEST_TMPDIR/fzf-calls'; cat >/dev/null; echo 'unknown option: --neu' >&2; exit 2" >/dev/null
+  on_terminal 'claude-remote --pick'
+  cr_await 10 shows 'Auswahl:'
+  shows 'unknown option: --neu'
+  shows '(fzf ist ausgefallen, Status 2 — weiter mit dem einfachen Menü)'
+  shows 'ABC-123'
+  keys r Enter
+  twice() { [ "$(screen | grep -c 'Auswahl:')" -eq 2 ] || [ "$(screen | grep -c 'Claude-Sessions:')" -eq 2 ]; }
+  cr_await 10 twice
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/fzf-calls")" -eq 1 ]
+  keys 1 Enter
+  cr_await 5 test -s "$ATTACH_LOG"
+}
+
+@test "fzf that cannot start leaves its reason readable" {
+  # Leaving an alternate screen nobody is on puts the cursor back to where it was when one
+  # was last used, and the menu is painted over what fzf said.
+  one_session
+  stub fzf "cat >/dev/null; echo 'unknown option: --neu' >&2; exit 2" >/dev/null
+  on_terminal 'printf "\033[?1049h\033[?1049l"; for i in 1 2 3 4 5; do echo "Zeile $i, die schon da war"; done; claude-remote --pick'
+  cr_await 10 shows 'Auswahl:'
+  for text in 'Zeile 1, die schon da war' 'Zeile 5, die schon da war' 'unknown option: --neu' 'Claude-Sessions:'; do
+    screen | grep -qx "$text *"
+  done
+}
+
+@test "fzf that dies on the spot leaves a numbered menu that can be typed into" {
+  # Killed, it cannot put the terminal back: no echo, and Enter is no line end.
+  need_fzf
+  one_session
+  menu_open
+  tty="$($UI_TMUX display-message -p -t ui '#{pane_tty}')"
+  pid="$(/bin/ps -t "${tty#/dev/}" -o pid=,comm= | awk '$2 ~ /fzf$/ { print $1 }')"
+  [ -n "$pid" ]
+  kill -9 "$pid"
+  cr_await 5 shows 'Auswahl:'
+  keys 1 Enter
+  cr_await 5 test -s "$ATTACH_LOG"
+  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [ "$($UI_TMUX display-message -p -t ui '#{alternate_on}#{mouse_any_flag}')" = 00 ]
+}
+
+@test "fzf menu: ESC still ends it" {
+  need_fzf
+  one_session
+  menu_open
+  keys Escape
+  cr_await 5 shows 'ENDE 0'
+}
+
 # --- a direct launch without the anchor ------------------------------------------------
 
 @test "launch: without the anchor it waits for Enter before claude covers the note" {
