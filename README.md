@@ -260,6 +260,10 @@ in to Claude or to reach your local network. The note also names what helps at t
   the Mac. Start no session before that, since the anchor only comes while no server runs.
 - If it cannot start at all, run `install.sh` again at the Mac.
 
+A direct launch (`claude-remote`) shows the same note and then waits: Enter starts the session
+anyway, `Ctrl-C` leaves it, because Claude's full screen would cover the note at once. It does
+not wait with `--no-attach` or where nobody could answer.
+
 Glyphs: `►` executing/thinking · `◐` waiting · `○` idle. On a terminal the glyph
 and context-% are colour-coded (green/yellow/red); `--list` output stays plain for
 scripting. Falls back to a plain `tmux list-sessions` output if `abtop` is not

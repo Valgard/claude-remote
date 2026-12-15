@@ -261,6 +261,22 @@ if [ -z "$action" ]; then
     echo "             Aktivieren: sudo systemsetup -setremotelogin on" >&2
   fi
 
+  # A missing anchor shows only later and elsewhere, so it is said here as well. claude's
+  # full screen covers the note at once, so where somebody can answer the launch waits: not
+  # for a few seconds, since going on by itself may create the very server that keeps the
+  # anchor from coming up. Ctrl-D is no yes either. With stderr redirected or closed nobody
+  # sees the question, and the note must not end the launch.
+  warning="$(cr_anchor_warning launch)" || true
+  if [ -n "$warning" ]; then
+    printf '%s\n' "$warning" >&2 || true
+    if [ "$attach" -eq 1 ] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ]; then
+      read -r -p 'Enter startet trotzdem, Ctrl-C bricht ab … ' _ || {
+        printf '\nNicht gestartet.\n' >&2
+        exit 1
+      }
+    fi
+  fi
+
   # Reap stale post-exit captures up front (drain no longer deletes; see lib).
   cr_reap_exit_files
 

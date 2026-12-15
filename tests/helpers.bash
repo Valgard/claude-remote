@@ -241,6 +241,29 @@ cr_claude_pane() {
   ${CR_TMUX} new-session -d -s "$name" -- "${dir}/claude" 60
 }
 
+# on_terminal <command line>: run it in a pane of its own, 80x24, with this test's
+# environment, for what only a real terminal shows (fzf, the pauses). `ENDE <status>` is
+# the last line once it has ended. Read the pane with `screen` and `shows`, type with `keys`.
+# TMUX, TMUX_PANE and TERM stay the pane's own; the handler keeps a Ctrl-C from ending the pane.
+on_terminal() {
+  export -p >"$BATS_TEST_TMPDIR/ui.env"
+  cat >"$BATS_TEST_TMPDIR/ui" <<SH
+#!/bin/bash
+tmux=\$TMUX pane=\$TMUX_PANE term=\$TERM
+. '$BATS_TEST_TMPDIR/ui.env'
+export TMUX="\$tmux" TMUX_PANE="\$pane" TERM="\$term"
+trap : INT
+$1
+echo "ENDE \$?"
+exec sleep 60
+SH
+  UI_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET"
+  $UI_TMUX new-session -d -s ui -x 80 -y 24 "exec /bin/bash '$BATS_TEST_TMPDIR/ui'"
+}
+screen() { $UI_TMUX capture-pane -p -t ui; }
+shows() { screen | grep -qF -- "$1"; }
+keys() { $UI_TMUX send-keys -t ui "$@"; }
+
 # agent_stub <body>: a launchctl stand-in whose `print` succeeds (the agent is loaded,
 # so the restart's preflight passes) and whose other calls (the kickstart) run <body>.
 agent_stub() {

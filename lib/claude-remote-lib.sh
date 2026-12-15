@@ -552,11 +552,17 @@ cr_ensure_anchor() {
   # shellcheck disable=SC2086
   $CR_TMUX list-sessions >/dev/null 2>&1 && return 0
   # shellcheck disable=SC2086
-  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  $CR_TMUX new-session -d -s "$CR_ANCHOR" || return
+  # What counts is who started the server. The mark outlives the holding session, see
+  # _cr_anchor_state.
+  # shellcheck disable=SC2086
+  $CR_TMUX set-option -g @cr_anchor_born 1 2>/dev/null || true
 }
 
-# _cr_anchor_state: 0 while the anchor session exists, 1 when no server runs at all, 2 when
-# a server runs without the anchor, 3 when tmux fails in another way (not installed, access
+# _cr_anchor_state: 0 while the server is the anchor's, i.e. its session exists or the
+# server carries the mark of one it started (only the holding session has ended then;
+# keychain and LAN come with the server), 1 when no server runs at all, 2 when a server runs
+# without the anchor, 3 when tmux fails in another way (not installed, access
 # to the socket denied), with its message in _CR_TMUX_ERR. Before blaming the server it
 # asks once more, since the anchor's own birth makes a server exist between the two checks.
 # `=` makes the match exact; a plain -t would also accept a session merely prefixed by the
@@ -568,6 +574,8 @@ _cr_anchor_state() {
   if cr_server_pid >/dev/null; then
     # shellcheck disable=SC2086
     $CR_TMUX has-session -t "=$CR_ANCHOR" 2>/dev/null && return 0
+    # shellcheck disable=SC2086
+    [ "$($CR_TMUX show-options -gqv @cr_anchor_born 2>/dev/null)" = 1 ] && return 0
     return 2
   fi
   case $_CR_TMUX_ERR in
@@ -602,6 +610,8 @@ _cr_anchor_app_works() {
 # - The advice has to work where it is shown. A restart ends every session before the
 #   anchor can bring a server back, so it is recommended only where the anchor can come up;
 #   and a session started while no server runs creates one, which keeps the anchor away.
+#   `launch` as argument is a direct launch, which has no Ctrl-R, and which says itself
+#   what tmux complains about.
 # - TMUX unset, as the restart does: the warning is about the server the restart acts on,
 #   not about a foreign one the caller sits in.
 # - Lines stay within the 77 columns fzf shows of a header line on an 80-column terminal;
@@ -609,12 +619,15 @@ _cr_anchor_app_works() {
 #   cut before Ctrl-T there.
 cr_anchor_warning() (
   unset TMUX
+  again="dann Ctrl-R (oder r)" look="Ctrl-R (oder r) bzw. claude-remote --list"
+  [ "${1:-}" != launch ] || again="dann erneut starten" look="claude-remote --list"
   [ -f "$CR_ANCHOR_PLIST" ] || return 0
   domain="gui/$(id -u)" loaded=1 state=0
   _cr_anchor_state || state=$?
   case $state in
     0) return 0 ;;
     3)
+      [ "${1:-}" != launch ] || return 0
       # A missing program by name: bash's own message has this file's path in front, and
       # fzf would cut the reason off. tmux's is as long as a line can be, so no indent.
       command -v "${CR_TMUX%% *}" >/dev/null 2>&1 || _CR_TMUX_ERR="${CR_TMUX%% *} nicht gefunden"
@@ -630,13 +643,13 @@ cr_anchor_warning() (
       echo "    Bis dahin keine neue Session starten, sonst kommt er nicht von selbst."
     else
       # Whether the agent can bring it up shows only then, so no restart is promised.
-      echo "    Danach erneut nachsehen: Ctrl-R (oder r) bzw. claude-remote --list."
+      echo "    Danach erneut nachsehen: $look."
     fi
     return 0
   fi
   "$CR_LAUNCHCTL" print "$domain/$CR_ANCHOR_LABEL" >/dev/null 2>&1 || loaded=0
   if [ "$loaded" -eq 1 ] && [ "$state" -eq 1 ]; then
-    echo "⚠️  Anchor läuft noch nicht – kurz warten, dann Ctrl-R (oder r)."
+    echo "⚠️  Anchor läuft noch nicht – kurz warten, $again."
     echo "    Bis dahin keine neue Session starten, sonst kommt er nicht von selbst."
     echo "    Fehlt er nach einer Minute noch: am Mac install.sh erneut ausführen."
     return 0
@@ -1276,8 +1289,7 @@ cr_restore_sessions() {
         failed="${failed}  - ${who}: Startordner fehlt"$'\n'
         continue
       fi
-      # shellcheck disable=SC2086
-      if ! $CR_TMUX has-session -t "=$CR_ANCHOR" 2>/dev/null; then
+      if ! _cr_anchor_state; then
         noanchor=1
         failed="${failed}  - ${who}: kein Anchor-Server"$'\n'
         continue

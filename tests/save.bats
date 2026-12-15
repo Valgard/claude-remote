@@ -478,6 +478,19 @@ exit \$rc")"
   [ "$status" -eq 0 ]
 }
 
+@test "--restore restores into a server the anchor started, also once only its session is gone" {
+  # That server is as good as with it (cr_anchor_warning says nothing either), and the
+  # restart it recommended would end every session for nothing.
+  cr_ensure_anchor
+  cr_make_session bleibt >/dev/null
+  $CR_TMUX kill-session -t "=$CR_ANCHOR"
+  row proj-11 11 /tmp ok "" S1 idle "" "" "" >"$f"
+  run env -u TMUX claude-remote --restore "$f"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Wiederhergestellt: 1 von 1"* ]]
+  [[ "$output" != *"nicht vom Anchor gestartet"* ]]
+}
+
 @test "the wait for the anchor outlasts a tmux that fails for a moment" {
   # "lost server" and the like say nothing about the anchor, so the wait goes on.
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
