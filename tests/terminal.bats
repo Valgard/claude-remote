@@ -283,6 +283,35 @@ ends_without_terminal() {
   cr_await 5 shows 'ENDE 0'
 }
 
+@test "fzf menu: Enter on a search without a match leaves it open" {
+  # It ended the picker, and with it the iPad's connection, over a typing mistake.
+  need_fzf
+  one_session
+  menu_open
+  keys zzq
+  cr_await 5 shows '0/2'
+  keys Enter
+  sleep 1
+  shows 'Session> zzq' # still there, with what was typed
+  run shows 'ENDE'
+  [ "$status" -ne 0 ]
+  [ ! -e "$ATTACH_LOG" ]
+  keys C-u
+  cr_await 5 shows 'ABC-123'
+  keys Enter
+  cr_await 5 test -s "$ATTACH_LOG"
+  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+}
+
+@test "fzf menu: every key is named on an 80-column terminal" {
+  need_fzf
+  one_session
+  menu_open
+  for key in 'Enter: attach' 'Ctrl-X: beenden' 'Ctrl-R: aktualisieren' 'Ctrl-T: Server neu starten' 'ESC: beenden'; do
+    shows "$key"
+  done
+}
+
 # --- a direct launch without the anchor ------------------------------------------------
 
 @test "launch: without the anchor it waits for Enter before claude covers the note" {

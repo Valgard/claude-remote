@@ -631,8 +631,7 @@ _cr_anchor_app_works() {
 # - TMUX unset, as the restart does: the warning is about the server the restart acts on,
 #   not about a foreign one the caller sits in.
 # - Lines stay within the 77 columns fzf shows of a header line on an 80-column terminal;
-#   it cuts a longer one off. The keys are named here because the line that lists them is
-#   cut before Ctrl-T there.
+#   it cuts a longer one off.
 cr_anchor_warning() (
   unset TMUX
   again="dann Ctrl-R (oder r)" look="Ctrl-R (oder r) bzw. claude-remote --list"
@@ -2577,12 +2576,23 @@ cr_term_rows() {
 # on the alternate screen and reporting the mouse; so that is put back first, but only
 # where it is raw: otherwise fzf is gone properly, and leaving an alternate screen nobody
 # is on moves the cursor up, so that the menu would cover what fzf said.
+# The keys stand on two header lines: in one, an 80-column terminal cut Ctrl-T and ESC off.
+# Enter does nothing while the search matches no entry; fzf's own `accept` would end it
+# there without a choice, which is how ESC arrives.
+# The footnote goes into the header while it takes, together with the warning, up to a
+# third of the screen, else into a scrollable pane of that size below the menu. fzf neither scrolls nor limits a header:
+# a long one pushes every entry off the screen while Enter still picks the invisible one,
+# and its own end is cut. The pane's command prints CR_FZF_OUTSIDE, so no text of it is
+# ever parsed by a shell, and runs in sh rather than the login shell. `~1` keeps the
+# heading in place while the rest scrolls; a full page would therefore skip one row each
+# time (fzf scrolls by the pane's height, heading included), so the keys go by half pages.
 cr_pick_fzf() {
   local footnote="$1"
   shift
-  local header="claude-remote — Enter: attach · Ctrl-X: beenden · Ctrl-R: aktualisieren · Ctrl-T: Server neu starten · ESC: beenden"
+  local header="claude-remote — Enter: attach · Ctrl-X: beenden · Ctrl-R: aktualisieren"
+  header="${header}"$'\n'"Ctrl-T: Server neu starten · ESC: beenden"
   local opts=(--ansi --delimiter=$'\t' --with-nth='2..' --prompt='Session> ' --reverse
-    --no-multi --expect='ctrl-r,ctrl-x,ctrl-t')
+    --no-multi --expect='ctrl-r,ctrl-x,ctrl-t' --bind='enter:accept-non-empty')
   local rows
   # The warning always stays in the header, next to the entries, so it counts as well.
   [ -z "${CR_WARNING:-}" ] || header="${header}"$'\n'"${CR_WARNING}"
