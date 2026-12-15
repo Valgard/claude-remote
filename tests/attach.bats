@@ -321,14 +321,21 @@ two_sessions() {
   [[ "$output" == *"Projects #999999"* ]]
 }
 
+# lookup <name>: cr_attach_lookup on the sessions there are, as the bin calls it.
+lookup() {
+  local rows rc=0
+  rows="$(cr_session_rows)" || rc=$?
+  cr_attach_lookup "$1" "$rc" "$rows"
+}
+
 @test "--attach lists no outside session when it finds an attachable one" {
   source "$LIB"
   abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
   echo running >"$FAKE_PS_DIR/999999.lstart"
-  run --separate-stderr cr_attach_lookup ABC-123
+  run --separate-stderr lookup ABC-123
   [ "$output" = $'exact\tProjects-1' ]
   [ -z "$stderr" ]
-  run --separate-stderr cr_attach_lookup abc
+  run --separate-stderr lookup abc
   [ "$output" = $'ambiguous\tProjects-1' ]
   [ -z "$stderr" ]
 }
@@ -376,10 +383,10 @@ two_sessions() {
   abtop_fixture "$one" "$two" 999999
   echo running >"$FAKE_PS_DIR/999999.lstart"
   printf '{"name":"ABC-123","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/999999.json"
-  [ "$(cr_attach_lookup ABC-123)" = $'exact\tProjects-1' ]
+  [ "$(lookup ABC-123)" = $'exact\tProjects-1' ]
   # a partial match still opens the picker on its candidates
   printf '{"name":"BC-1","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/999999.json"
-  [ "$(cr_attach_lookup BC-1)" = $'ambiguous\tProjects-1\tProjects-2' ]
+  [ "$(lookup BC-1)" = $'ambiguous\tProjects-1\tProjects-2' ]
 }
 
 @test "cr_outside_titled compares a title as text, not as a number" {
@@ -420,8 +427,8 @@ menu_count() { printf '%s\n' "$output" | command grep -c -- "$1" || true; }
   [ "$(menu_count ipad_drawing)" -eq 1 ]
 }
 
-@test "--attach shows every session when its candidates ended before the first draw" {
-  # An abtop that sees ABC-123 for the lookup and only ipad_drawing from then on.
+@test "--attach: the first menu shows what the lookup saw, without asking abtop again" {
+  # abtop takes seconds. One that sees ABC-123 first and only ipad_drawing from then on.
   attach_spy
   local sb ipad
   sb="$(titled_session Projects-1 ABC-123)"
@@ -429,14 +436,21 @@ menu_count() { printf '%s\n' "$output" | command grep -c -- "$1" || true; }
   abtop_fixture "$sb" "$ipad"
   cp "$ABTOP_FIXTURE" "${BATS_TEST_TMPDIR}/before.json"
   abtop_fixture "$ipad"
-  CR_ABTOP="$(stub abtop-seq "n=\$(cat '${BATS_TEST_TMPDIR}/calls' 2>/dev/null || echo 0)
-echo \$((n + 1)) >'${BATS_TEST_TMPDIR}/calls'
-[ \"\$n\" -eq 0 ] && exec cat '${BATS_TEST_TMPDIR}/before.json'
+  CR_ABTOP="$(stub abtop-seq "echo x >>'${BATS_TEST_TMPDIR}/calls'
+[ \"\$(wc -l <'${BATS_TEST_TMPDIR}/calls')\" -eq 1 ] && exec cat '${BATS_TEST_TMPDIR}/before.json'
 exec cat '$ABTOP_FIXTURE'")"
   export CR_ABTOP
   run claude-remote-pick --attach ABC <<<q
   [ "$status" -eq 0 ]
+  [ "$(menu_count ABC-123)" -eq 1 ]
+  [ "$(menu_count ipad_drawing)" -eq 0 ]
+  [ "$(wc -l <"${BATS_TEST_TMPDIR}/calls")" -eq 1 ]
+  # A refresh asks again, and shows every session there is.
+  rm "${BATS_TEST_TMPDIR}/calls"
+  run claude-remote-pick --attach ABC <<<$'r\nq'
+  [ "$(menu_count ABC-123)" -eq 1 ]
   [ "$(menu_count ipad_drawing)" -eq 1 ]
+  [ "$(wc -l <"${BATS_TEST_TMPDIR}/calls")" -eq 2 ]
 }
 
 @test "--attach finds a session by part of its tmux name" {

@@ -2314,10 +2314,11 @@ _cr_abtop_problem() {
   esac
 }
 
-# _cr_tagged_menu: the menu in one stream, its entries tagged M, its footnote F.
+# _cr_tagged_menu [<status> <rows>]: the menu in one stream, its entries tagged M, its
+# footnote F. From what cr_session_rows returned and printed, or from a call of its own.
 _cr_tagged_menu() {
-  local joined rc=0
-  joined="$(cr_session_rows)" || rc=$?
+  local joined="${2:-}" rc="${1:-0}"
+  if [ "$#" -eq 0 ]; then joined="$(cr_session_rows)" || rc=$?; fi
   if [ "$rc" -eq 0 ]; then
     [ -n "$joined" ] || return 0
     printf '%s\n' "$joined" | cr_format_rows | _cr_tag M
@@ -2329,7 +2330,7 @@ _cr_tagged_menu() {
   fi
 }
 
-# cr_read_menu: sets CR_MENU to the "session<TAB>display" lines of the attachable sessions,
+# cr_read_menu [<status> <rows>]: sets CR_MENU to the "session<TAB>display" lines of the attachable sessions,
 # CR_FOOTNOTE to the note that goes with them and CR_WARNING to cr_anchor_warning's, which
 # the pick functions show above the entries; each is empty when there is none. Falls
 # back to a raw tmux session list if abtop is unavailable. What goes wrong meanwhile (awk,
@@ -2337,11 +2338,13 @@ _cr_tagged_menu() {
 # would come up short or empty without a word. One tagged stream and not two files,
 # because a full disk refuses the files, and an empty menu then looks as if no session
 # were running. The anchor is asked last: abtop takes some seconds to answer.
+# <status> and <rows> are those of a cr_session_rows the caller has just made.
+# shellcheck disable=SC2120 # the bin passes them
 cr_read_menu() {
   local all
   # The errors are collected first: written while the entries are, a full buffer ends in the
   # middle of a line and glues the next entry to it.
-  all="$(_cr_tagged_menu 2> >(
+  all="$(_cr_tagged_menu "$@" 2> >(
     errors="$(cat)"
     [ -z "$errors" ] || printf '%s\n' "$errors" | _cr_tag F
   ))"
@@ -2354,6 +2357,7 @@ cr_read_menu() {
 # --list. Prints nothing when there is none of them.
 cr_menu_lines() {
   local CR_MENU CR_FOOTNOTE CR_WARNING
+  # shellcheck disable=SC2119
   cr_read_menu
   [ -z "$CR_WARNING" ] || printf '%s\n' "$CR_WARNING" >&2
   [ -z "$CR_MENU" ] || printf '%s\n' "$CR_MENU"
@@ -2368,8 +2372,8 @@ cr_shell_quote() {
   printf "'%s'\n" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# cr_attach_lookup <name> -> cr_find_session's verdict over the live sessions (stdout),
-# plus a note on stderr where the verdict alone would mislead:
+# cr_attach_lookup <name> <status> <rows> -> cr_find_session's verdict over the live
+# sessions (stdout), as cr_session_rows returned and printed them, plus a note on stderr where the verdict alone would mislead:
 # - "none" with abtop: the sessions running outside claude-remote, since those cannot be
 #   found here, and resuming the conversation of one as the --attach hint suggests would
 #   start a second process on it. When <name> is exactly the title of one of them the
@@ -2379,8 +2383,7 @@ cr_shell_quote() {
 #   name may belong to a session the plain list cannot name; an exact hit says that it
 #   was found without abtop, since the plain list holds any tmux session, not just Claude.
 cr_attach_lookup() {
-  local rows verdict rc=0
-  rows="$(cr_session_rows)" || rc=$?
+  local rc="$2" rows="$3" verdict
   if [ "$rc" -eq 0 ]; then
     verdict="$(printf '%s\n' "$rows" | cr_session_names | cr_find_session "$1")"
     if [ "$verdict" = none ]; then

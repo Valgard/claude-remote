@@ -133,8 +133,17 @@ for arg in "$@"; do
   break
 done
 
-# Set by an undecided --attach: the sessions the menu's first draw is narrowed to.
+# loading on|off: say that the sessions are being loaded, and wipe that away again. abtop
+# takes seconds, and over SSH a bare cursor looks like a connection that hangs.
+loading() {
+  { [ -t 1 ] && [ -t 2 ]; } || return 0
+  if [ "$1" = on ]; then printf 'Sessions werden geladen … ' >&2; else printf '\r\033[K' >&2; fi
+}
+
+# Set by an undecided --attach: the sessions the menu's first draw is narrowed to, and what
+# it has just learned, as cr_read_menu's arguments, so that abtop is not asked twice.
 pick_only=""
+known=()
 case $action in
   "") ;;     # no action: the launch below
   --pick) ;; # the menu at the end
@@ -192,7 +201,11 @@ case $action in
       echo "--attach braucht einen Session-Namen" >&2
       exit 1
     fi
-    verdict="$(cr_attach_lookup "$2")"
+    rc=0
+    loading on
+    rows="$(cr_session_rows)" || rc=$?
+    loading off
+    verdict="$(cr_attach_lookup "$2" "$rc" "$rows")"
     case "$verdict" in
       exact$'\t'*)
         cr_reap_exit_files
@@ -213,6 +226,7 @@ case $action in
         # "ambiguous", tab-separated candidates after it; none listed means the whole list.
         pick_only="${verdict#ambiguous}"
         pick_only="${pick_only#$'\t'}"
+        known=("$rc" "$rows")
         ;;
     esac
     ;;
@@ -307,12 +321,18 @@ while true; do
   # Reap stale post-exit captures (drain no longer deletes, so several clients of
   # a multi-client session can each read it; old files are cleaned out of band).
   cr_reap_exit_files
-  cr_read_menu # -> CR_MENU, CR_FOOTNOTE, and CR_WARNING, which the pick functions read
-  # An undecided --attach narrows the first draw to its candidates. Should none of them
-  # be listed any more (ended meanwhile), the whole list shows rather than an empty one.
+  # -> CR_MENU, CR_FOOTNOTE, and CR_WARNING, which the pick functions read
+  if [ "${#known[@]}" -gt 0 ]; then
+    cr_read_menu "${known[@]}"
+    known=()
+  else
+    loading on
+    cr_read_menu
+    loading off
+  fi
+  # An undecided --attach narrows the first draw to its candidates.
   if [ -n "$pick_only" ]; then
-    only="$(printf '%s\n' "$CR_MENU" | cr_filter_menu "$pick_only")"
-    [ -z "$only" ] || CR_MENU="$only"
+    CR_MENU="$(printf '%s\n' "$CR_MENU" | cr_filter_menu "$pick_only")"
   fi
   pick_only=""
   menu=()

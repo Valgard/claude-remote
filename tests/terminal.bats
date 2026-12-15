@@ -172,6 +172,49 @@ exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
   [ "$(sessions)" = "Projects-1" ]
 }
 
+@test "menu: it says at once that it is loading, and cleans that up" {
+  # abtop takes seconds, and until then an iPad showed nothing but a cursor.
+  need_fzf
+  one_session
+  real="$CR_ABTOP"
+  export CR_ABTOP="$(stub abtop-late "sleep 3; exec '$real' \"\$@\"")"
+  on_terminal 'claude-remote --pick'
+  cr_await 2 shows 'Sessions werden geladen …'
+  cr_await 10 shows 'Session>'
+  keys C-r # the same for a refresh
+  cr_await 2 shows 'Sessions werden geladen …'
+  cr_await 10 shows 'Session>'
+  keys Escape
+  cr_await 5 shows 'ENDE 0'
+  run shows 'Sessions werden geladen'
+  [ "$status" -ne 0 ]
+}
+
+@test "--attach: it says that it is loading, and asks a slow abtop only once" {
+  # The lookup and then the menu on its candidates would each wait for the whole limit.
+  need_fzf
+  one_session
+  export CR_ABTOP="$(stub abtop-slow "echo x >>'$BATS_TEST_TMPDIR/asked'; exec sleep 60")" CR_ABTOP_TIMEOUT=3
+  on_terminal 'claude-remote --attach abc'
+  cr_await 2 shows 'Sessions werden geladen …'
+  cr_await 8 shows 'Session>'
+  shows 'ABC-123 (Projects-1)'
+  shows 'abtop braucht länger als 3 s'
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/asked")" -eq 1 ]
+  keys C-r # a refresh asks again
+  twice() { [ "$(wc -l <"$BATS_TEST_TMPDIR/asked")" -eq 2 ]; }
+  cr_await 3 twice
+}
+
+@test "menu: without a terminal nothing speaks of loading" {
+  one_session
+  run claude-remote --pick <<<q
+  [[ "$output" == *"ABC-123"* ]]
+  [[ "$output" != *"geladen"* ]]
+  run claude-remote --list
+  [[ "$output" != *"geladen"* ]]
+}
+
 # --- fzf fails ---------------------------------------------------------------------------
 
 @test "fzf that cannot start gives way to the numbered menu, for good" {

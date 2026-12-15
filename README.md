@@ -270,7 +270,8 @@ scripting. Falls back to a plain `tmux list-sessions` output if `abtop` is not
 installed or produces no output, takes longer than 20 seconds (`CR_ABTOP_TIMEOUT`, `0` for
 no limit), or reports no session although a pane runs `claude` (it does that when the `ps`
 it relies on does not work); a note names the reason. `abtop` reads the transcripts of all
-running sessions each time, so on a busy Mac the list takes a few seconds.
+running sessions each time, so on a busy Mac the list takes a few seconds; the picker says
+that it is loading meanwhile.
 
 **Works locally and over SSH.** When invoked via the restricted `command=` key, SSH closes automatically when the user presses `q` (the picker exits → SSH session ends).
 
