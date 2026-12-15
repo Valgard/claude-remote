@@ -15,7 +15,7 @@ mk() {
   pid="$($CR_TMUX display-message -p -t "$1" '#{pane_pid}')"
   printf 'claude %s\n' "$3" >"$FAKE_PS_DIR/$pid.args"
   printf '%s\n' "$LSTART" >"$FAKE_PS_DIR/$pid.lstart"
-  printf '{"sessionId":"%s","kind":"%s","status":"idle","procStart":"%s"}' \
+  printf '{"sessionId":"%s","kind":"%s","status":"idle","procStart":"%s","name":"Warenkorb","nameSource":"user","entrypoint":"cli"}' \
     "$4" "${5:-interactive}" "$LSTART" >"$CR_SESSIONS_DIR/$pid.json"
   echo "$pid"
 }

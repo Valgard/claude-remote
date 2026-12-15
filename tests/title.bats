@@ -88,18 +88,17 @@ make_transcript_named() {
   [ -z "$output" ]
 }
 
-@test "cr_resolve_titles appends the title to S rows and leaves N rows alone" {
+@test "cr_resolve_titles appends the title to S rows" {
   make_transcript "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-7.jsonl"
-  joined="$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-7\nN\t2\n')"
+  joined="$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-7\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles" _ "$joined"
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-7\taktueller-name')" ]
-  [ "${lines[1]}" = "$(printf 'N\t2')" ]
 }
 
 @test "cr_resolve_titles appends an empty column when no title is set" {
   printf '%s\n' '{"type":"user"}' > "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-8.jsonl"
-  joined="$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-8\nN\t0\n')"
+  joined="$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-8\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles" _ "$joined"
   [ "$status" -eq 0 ]
   # trailing empty field: the row still has the title column, it is just empty
@@ -107,7 +106,7 @@ make_transcript_named() {
 }
 
 @test "cr_format_rows prefers the /rename title over abtop's project" {
-  joined="$(printf 'S\tcore_keeper-67681\t67681\tcore_keeper\tExecuting\t44\topus\ttask\tsid\tpixaki-adapter\nN\t0\n')"
+  joined="$(printf 'S\tcore_keeper-67681\t67681\tcore_keeper\tExecuting\t44\topus\ttask\tsid\tpixaki-adapter\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_format_rows" _ "$joined"
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" == *"pixaki-adapter #67681"* ]]
@@ -117,7 +116,7 @@ make_transcript_named() {
 }
 
 @test "cr_format_rows falls back to project when the title column is empty" {
-  joined="$(printf 'S\tcore_keeper-64023\t64023\tdrill-in-row-model\tExecuting\t33\topus\ttask\tsid\t\nN\t0\n')"
+  joined="$(printf 'S\tcore_keeper-64023\t64023\tdrill-in-row-model\tExecuting\t33\topus\ttask\tsid\t\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_format_rows" _ "$joined"
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" == *"drill-in-row-model #64023"* ]]
@@ -224,7 +223,7 @@ JSON
   # The case the whole feature exists for: two sessions, same directory.
   make_transcript_named "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-a.jsonl" titel-A
   make_transcript_named "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-b.jsonl" titel-B
-  joined="$(printf 'S\td-1\t1\tp\tExecuting\t10\topus\tt\tsid-a\nS\td-2\t2\tp\tExecuting\t10\topus\tt\tsid-b\nN\t0\n')"
+  joined="$(printf 'S\td-1\t1\tp\tExecuting\t10\topus\tt\tsid-a\nS\td-2\t2\tp\tExecuting\t10\topus\tt\tsid-b\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles" _ "$joined"
   [[ "${lines[0]}" == *$'\t'"titel-A" ]]
   [[ "${lines[1]}" == *$'\t'"titel-B" ]]
@@ -232,14 +231,14 @@ JSON
 
 @test "cr_resolve_titles does not leak a title onto a row without a transcript" {
   make_transcript_named "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-a.jsonl" titel-A
-  joined="$(printf 'S\td-1\t1\tp\tExecuting\t10\topus\tt\tsid-a\nS\td-2\t2\tp\tExecuting\t10\topus\tt\tsid-fehlt\nN\t0\n')"
+  joined="$(printf 'S\td-1\t1\tp\tExecuting\t10\topus\tt\tsid-a\nS\td-2\t2\tp\tExecuting\t10\topus\tt\tsid-fehlt\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles" _ "$joined"
   [[ "${lines[0]}" == *$'\t'"titel-A" ]]
   [[ "${lines[1]}" == *$'\t' ]]
 }
 
 @test "cr_resolve_titles degrades to the project when abtop reports no session id" {
-  joined="$(printf 'S\td-1\t1\tproj\tExecuting\t10\topus\tt\t\nN\t0\n')"
+  joined="$(printf 'S\td-1\t1\tproj\tExecuting\t10\topus\tt\t\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles | cr_format_rows" _ "$joined"
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" == *"proj #1"* ]]

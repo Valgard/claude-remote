@@ -522,7 +522,7 @@ kill -INT "$caller"; kill -HUP "$caller"')"
 # A session file for <pid> naming <sid>; ps-stub answers lstart "$3" for that pid.
 live_session() {
   printf '%s\n' "$3" >"$FAKE_PS_DIR/$1.lstart"
-  printf '{"sessionId":"%s","kind":"interactive","status":"idle","procStart":"%s"}' \
+  printf '{"sessionId":"%s","kind":"interactive","status":"idle","procStart":"%s","name":"Warenkorb","nameSource":"user","entrypoint":"cli"}' \
     "$2" "$4" >"$CR_SESSIONS_DIR/$1.json"
 }
 

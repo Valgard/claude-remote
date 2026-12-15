@@ -26,8 +26,9 @@ Usage: claude-remote [-l|--label LABEL] [--no-attach] [-- CLAUDE_ARGS...]
        claude-remote --restore [SNAPSHOT_FILE]
        claude-remote -h|--help
 Launches claude inside a named, persistent tmux session and attaches.
---list prints the attachable sessions (session<TAB>display) on stdout and any
-note on stderr, starts nothing and exits 0, as claude-remote-pick --list does.
+--list prints the attachable sessions (session<TAB>display) on stdout, those
+running outside claude-remote and any note on stderr, starts nothing and exits 0,
+as claude-remote-pick --list does.
 --restart restarts the tmux server and restores every restorable session (asks
 first and names the others; exit status 0 all restorable ones back, 1 declined
 or no answer, 2 refused or failed).

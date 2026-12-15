@@ -34,8 +34,8 @@ numbered menu, without fzf or a terminal: <n>, k<n>, r, s, q).
 and returns to the shell on detach, with tmux's exit status; several or only
 partial matches open the menu on just those. No match exits 1, as does a
 missing NAME; without abtop no match opens the menu on every session instead.
---list prints the attachable sessions (session<TAB>display) on stdout and any
-note on stderr, starts nothing and exits 0.
+--list prints the attachable sessions (session<TAB>display) on stdout, those
+running outside claude-remote and any note on stderr, starts nothing and exits 0.
 --restart restarts the tmux server and restores every restorable session (asks
 first and names the others; exit status 0 all restorable ones back, 1 declined
 or no answer, 2 refused or failed).
@@ -120,9 +120,9 @@ fi
 # wrapper does (wait=0: no pause, the post-exit output stays in the scrollback), with
 # tmux attach's own exit status. Several candidates, or only partial ones, open the
 # picker below on just those candidates. Nothing found ends with the way to start an
-# ended session again — with abtop; without it the picker opens on every session (see
-# cr_attach_lookup). A Mac-terminal entry: the iPad key's forced command passes no
-# arguments.
+# ended session again, or says that the session runs outside claude-remote — with abtop;
+# without it the picker opens on every session (see cr_attach_lookup). A Mac-terminal
+# entry: the iPad key's forced command passes no arguments.
 pick_only=""
 if [ "${1:-}" = "--attach" ] || [ "${1:-}" = "-a" ]; then
   if [ -z "${2:-}" ]; then
@@ -136,8 +136,12 @@ if [ "${1:-}" = "--attach" ] || [ "${1:-}" = "-a" ]; then
       cr_reattach "${verdict#*$'\t'}" 0
       exit $?
       ;;
+    outside)
+      printf 'Session „%s“ läuft ohne claude-remote und ist nicht attachbar.\n' "$2" >&2
+      exit 1
+      ;;
     none)
-      printf 'Keine laufende Session „%s“.\n' "$2" >&2
+      printf 'Keine attachbare Session „%s“.\n' "$2" >&2
       printf 'Ist sie beendet, setzt du sie im Projektverzeichnis fort mit: claude-remote -- --resume %s\n' \
         "$(cr_shell_quote "$2")" >&2
       exit 1
@@ -247,7 +251,7 @@ while true; do
       ;;
     *)
       # Re-attach to a running session: arm capture (it may predate this feature
-      # or have been started outside claude-remote), attach, drain, wait — same
+      # or come from a bare `tmux new-session -- claude`), attach, drain, wait — same
       # contract as a fresh launch above.
       cr_reattach "$selection" 1
       ;;

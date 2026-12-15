@@ -6,10 +6,22 @@ setup() {
 }
 teardown() { cr_teardown; }
 
-@test "session record reads id, kind, status and start" {
-  printf '{"sessionId":"S1","kind":"interactive","status":"busy","procStart":"Mon Nov 16 19:56:19 2026"}' >"$CR_SESSIONS_DIR/111.json"
+@test "session record reads id, kind, status, start, name and entrypoint" {
+  printf '{"sessionId":"S1","kind":"interactive","status":"busy","procStart":"Mon Nov 16 19:56:19 2026","name":"a\\tb","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/111.json"
   run cr_session_record 111
-  [ "$output" = $'S1\tinteractive\tbusy\tMon Nov 16 19:56:19 2026' ]
+  [ "$output" = $'S1\tinteractive\tbusy\tMon Nov 16 19:56:19 2026\ta b\tcli' ]
+}
+
+@test "session record leaves out a name that Claude Code derived from the directory" {
+  printf '{"sessionId":"S1","name":"shop-5f","nameSource":"derived","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/111.json"
+  run cr_session_record 111
+  [ "$output" = $'S1\t\t\t\t\tcli' ]
+}
+
+@test "session record: a field that is no string is empty" {
+  printf '{"sessionId":"S1","kind":null,"procStart":1765,"name":{"a":1},"entrypoint":7}' >"$CR_SESSIONS_DIR/111.json"
+  run cr_session_record 111
+  [ "$output" = $'S1\t\t\t\t\t' ]
 }
 
 @test "session record: missing file returns 1, garbage returns 2" {

@@ -24,7 +24,7 @@ row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }
 restorable() {
   printf 'claude --brief\n' >"$FAKE_PS_DIR/$1.args"
   printf 'Mon Nov 16 19:56:19 2026\n' >"$FAKE_PS_DIR/$1.lstart"
-  printf '{"sessionId":"%s","kind":"interactive","status":"idle","procStart":"Mon Nov 16 19:56:19 2026"}' \
+  printf '{"sessionId":"%s","kind":"interactive","status":"idle","procStart":"Mon Nov 16 19:56:19 2026","name":"Warenkorb","nameSource":"user","entrypoint":"cli"}' \
     "$2" >"$CR_SESSIONS_DIR/$1.json"
 }
 
@@ -40,7 +40,8 @@ no_temp_file() {
 }
 
 # abtop_fixture <pid>…: an abtop report listing each pid as a claude session. A pid no
-# pane carries stands for a claude running outside claude-remote.
+# pane carries stands for a claude running outside claude-remote — given a
+# $FAKE_PS_DIR/<pid>.lstart, without which it counts as ended and is not listed.
 abtop_fixture() {
   local fx="${BATS_TEST_TMPDIR}/abtop.json" sep="" pid
   {
@@ -199,9 +200,30 @@ abtop_fixture() {
   pid=$(cr_make_session proj-1)
   restorable "$pid" S1
   abtop_fixture "$pid" 999991 999992
+  echo running | tee "$FAKE_PS_DIR/999991.lstart" >"$FAKE_PS_DIR/999992.lstart"
+  printf '{"entrypoint":"sdk-py"}' >"$CR_SESSIONS_DIR/999991.json"
   run cr_save_sessions
   [ "$status" -eq 0 ]
-  grep -qx 'Nicht gespeichert: 2 Claude-Session(s) laufen ohne claude-remote und lassen sich nicht wiederherstellen.' <<<"$output"
+  grep -qx 'Ohne claude-remote (nicht gespeichert, nicht wiederherstellbar):' <<<"$output"
+  grep -qE '^  . Projects #999991 .* SDK$' <<<"$output"
+  grep -qE '^  . Projects #999992 .* —$' <<<"$output"
+}
+
+@test "a refused save lists the sessions outside claude-remote too" {
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  abtop_fixture 999991
+  echo running >"$FAKE_PS_DIR/999991.lstart"
+  run cr_save_sessions
+  [ "$status" -eq 1 ]
+  grep -qx 'Ohne claude-remote (nicht gespeichert, nicht wiederherstellbar):' <<<"$output"
+  grep -qF 'Projects #999991' <<<"$output"
+}
+
+@test "the save note without abtop does not end a caller under set -e" {
+  unset ABTOP_FIXTURE # the abtop stub now exits 1
+  run bash -c 'set -euo pipefail; source "$1"; _cr_save_outside_note; echo weiter' _ "$REPO_ROOT/lib/claude-remote-lib.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = weiter ]
 }
 
 @test "a save with every Claude session under claude-remote adds no such note" {
@@ -211,7 +233,7 @@ abtop_fixture() {
   abtop_fixture "$pid"
   run cr_save_sessions
   [ "$status" -eq 0 ]
-  [[ "$output" != *"Nicht gespeichert"* ]]
+  [[ "$output" != *"Ohne claude-remote"* ]]
 }
 
 @test "a save with only unrestorable sessions names why and keeps the previous save" {

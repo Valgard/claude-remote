@@ -455,7 +455,7 @@ cr_attach_and_drain() {
 }
 
 # cr_reattach <session> <wait:0|1>: arm capture on an already-running session
-# (it may predate this feature or have been started outside claude-remote), then
+# (it may predate this feature or come from a bare `tmux new-session -- claude`), then
 # attach + drain exactly like a fresh launch. Picker-only — the wrapper never
 # re-attaches. Symmetric with cr_launch: both delegate to the same building blocks.
 cr_reattach() {
@@ -761,15 +761,19 @@ cr_drops_restriction() {
   return 1
 }
 
-# cr_session_record <pid>: one line `session_id<TAB>kind<TAB>status<TAB>proc_start` from
+# cr_session_record <pid>: one line
+# `session_id<TAB>kind<TAB>status<TAB>proc_start<TAB>name<TAB>entrypoint` from
 # $CR_SESSIONS_DIR/<pid>.json. A missing or non-string field is empty and control
 # characters are flattened to spaces (as in cr_session_title), so a tab cannot tear the
-# record. Returns 1 if the file is missing, 2 if it is not a JSON object.
+# record. name is the session's title: the "shop-5f" Claude Code derives from the
+# directory for a session without one is left out. Returns 1 if the file is missing, 2 if
+# it is not a JSON object.
 cr_session_record() {
   local f="${CR_SESSIONS_DIR}/$1.json" out
   [ -f "$f" ] || return 1
   out="$(jq -r 'select(type == "object")
-                | [.sessionId, .kind, .status, .procStart]
+                | [.sessionId, .kind, .status, .procStart,
+                   (if .nameSource == "derived" then "" else .name end), .entrypoint]
                 | map(if type == "string" then gsub("[[:cntrl:]]"; " ") else "" end)
                 | join("\t")' "$f" 2>/dev/null)" || return 2
   [ -n "$out" ] || return 2
@@ -879,6 +883,7 @@ cr_restart_snapshot() {
         rec=${rec#*$'\t'}
         sstat=${rec%%$'\t'*}
         pstart=${rec#*$'\t'}
+        pstart=${pstart%%$'\t'*}
         own=$sid
         if ! cr_proc_start_matches "$pid" "$pstart"; then
           # The id is the session of the process that wrote the file, not this pane's.
@@ -1048,6 +1053,7 @@ _cr_session_live() {
     rest=${rec#*$'\t'}  # kind
     rest=${rest#*$'\t'} # status
     pstart=${rest#*$'\t'}
+    pstart=${pstart%%$'\t'*}
     if cr_proc_start_matches "$pid" "$pstart"; then
       printf '%s\n' "$pid"
       return 0
@@ -1504,14 +1510,12 @@ cr_save_sessions() (
   echo "Wiederherstellen: claude-remote --restore"
 )
 
-# _cr_save_outside_note: name the Claude sessions abtop sees running outside claude-remote
-# (a plain terminal tab, another tmux server). A save cannot include them, and "17 von
-# 17" alone would read as complete. Silent without abtop, which alone can see them.
+# _cr_save_outside_note: list the Claude sessions abtop sees running outside claude-remote
+# (a plain terminal tab, an SDK job, another tmux server). A save cannot include them, and
+# "17 von 17" alone would read as complete. Silent without abtop, which alone can see
+# them; `|| true` keeps that case from ending a caller under set -e and pipefail.
 _cr_save_outside_note() {
-  local n
-  n="$(cr_session_rows 2>/dev/null | awk -F'\t' '$1 == "N" { n += $2 } END { print n + 0 }')" || n=0
-  [ "${n:-0}" -eq 0 ] ||
-    echo "Nicht gespeichert: $n Claude-Session(s) laufen ohne claude-remote und lassen sich nicht wiederherstellen."
+  cr_session_rows 2>/dev/null | cr_footnote "nicht gespeichert, nicht wiederherstellbar" || true
 }
 
 # _cr_await_anchor: 0 once the anchor session exists, 1 when no server came within
@@ -1678,23 +1682,60 @@ cr_session_file() {
   return 0
 }
 
+# cr_outside_label <pid> -> "<name>\t<origin>" of a claude running outside claude-remote,
+# from its own session file ($CR_SESSIONS_DIR/<pid>.json, via cr_session_record). That
+# file is keyed by the pid, so unlike abtop's session_id it is no guess. <name> is the
+# session's title, empty when it has none. <origin> is Terminal for an interactive claude
+# (one typed into a shell, wherever that shell runs), SDK for one a program runs
+# (sdk-py, sdk-ts, sdk-cli = `claude -p`), any other entrypoint as Claude Code spells it
+# (e.g. claude-desktop), and "—" when no readable file says. A file whose recorded start
+# is not the process' own was left by an earlier process of that pid and says nothing; one
+# without a start (the SDK bundles Claude Code versions that record none) is believed.
+# Returns 1, printing nothing, when the process has ended: abtop takes a second or more to
+# answer, long enough for a short SDK job to end and take its session file along. ps is
+# asked only after the file is read, so a process ending in between is noticed too; and
+# `kill -0` has to agree, since a ps that fails would otherwise hide a running session.
+cr_outside_label() {
+  local rec pstart name="" origin=""
+  if rec="$(cr_session_record "$1")"; then
+    # Split by hand: `read` with a tab IFS would collapse the empty fields.
+    origin=${rec##*$'\t'}
+    rec=${rec%$'\t'*}
+    name=${rec##*$'\t'}
+    rec=${rec%$'\t'*}
+    pstart=${rec##*$'\t'}
+    if [ -n "$pstart" ] && ! cr_proc_start_matches "$1" "$pstart"; then
+      name="" origin=""
+    fi
+  fi
+  "$CR_PS" -o lstart= -p "$1" >/dev/null 2>&1 || kill -0 "$1" 2>/dev/null || return 1
+  case $origin in
+    cli) origin=Terminal ;;
+    sdk-*) origin=SDK ;;
+    "") origin="—" ;;
+  esac
+  printf '%s\t%s\n' "$name" "$origin"
+}
+
 # cr_resolve_titles [<pane-title-map-file>]
 # stdin = cr_join output; stdout = the same rows with each S row extended by a
-# trailing session-title column ("" when no tier answers). N rows pass through
-# untouched.
+# trailing session-title column ("" when no tier answers). Each N row gets two columns,
+# name and origin, from cr_outside_label, or is dropped when its process has ended since
+# abtop looked. The tiers below are for S rows: an N row has no pane of ours, and its
+# process' own session file answers where abtop's session_id would be a guess.
 #   Tier 1: the pane's own title, looked up by pid in <pane-title-map-file> — the
 #     "<pane_pid>\t<raw title>" stream cr_pane_titles emits — and judged by
 #     cr_pane_title_clean. Keyed by the pane, so it cannot name a foreign session,
 #     and free. Omit the argument to skip the tier (the pre-2026-09 behaviour).
 #   Tier 2: the session's own transcript (cr_session_file + cr_session_title) — the
 #     user's /rename, else Claude Code's generated title. This is the only part of
-#     the display pipeline that touches the filesystem, which is why it sits behind
+#     the display pipeline that searches the transcripts, which is why it sits behind
 #     tier 1 and after cr_join: only attachable sessions that the pane cannot answer
-#     for cost a lookup. It is keyed by abtop's session_id, which is a guess (see
+#     for cost that search. It is keyed by abtop's session_id, which is a guess (see
 #     "Why the pane title comes first" in CLAUDE.md) — so this tier, not tier 1, is
 #     where a wrong name comes from.
 cr_resolve_titles() {
-  local titlefile="${1:-}" map="" raw line sid title
+  local titlefile="${1:-}" map="" raw line pid sid title label
   # Tier 1's whole map is read once, not re-scanned per row, and is wrapped in
   # newlines so cr_pane_title_for_row can anchor its lookup on "\n<pid>\t".
   # Gate on arity, not emptiness: `cr_resolve_titles "$(build_map)"` whose
@@ -1739,6 +1780,11 @@ cr_resolve_titles() {
         fi
         printf '%s\t%s\n' "$line" "$title"
         ;;
+      N$'\t'*)
+        pid="${line#*$'\t'*$'\t'}" # past the kind and the empty session column
+        label="$(cr_outside_label "${pid%%$'\t'*}")" || continue
+        printf '%s\t%s\n' "$line" "$label"
+        ;;
       *) printf '%s\n' "$line" ;;
     esac
   done
@@ -1770,16 +1816,17 @@ cr_pane_map() {
 }
 
 # cr_pane_titles -> "<pane_pid>\t<raw pane title>" per pane, on stdout.
-# The title Claude Code itself pushed into the terminal — the only title source
-# that cannot point at a *different* session: abtop's session_id is a guess that
+# The title Claude Code itself pushed into the terminal. Unlike tier 2 it cannot
+# point at a *different* session: abtop's session_id is a guess that
 # picks the most recently written transcript in the project directory, which is
 # the wrong one whenever a second Claude session ran in the same directory (a
 # cross-session message is enough). Raw here; cr_pane_title_clean judges it.
 # `-a` is load-bearing: without it tmux reports only the *current* session's panes
 # and every other session silently loses tier 1 (pinned by a test).
-# The swallowed error is a known blind spot, but a narrow one — measured, not
-# assumed: a server that is simply dead fails cr_pane_map too, every row becomes
-# an N row, and the menu comes up empty with its footnote. That is loud. The one
+# The swallowed error is a known blind spot, but a narrow one: a server that
+# cannot be reached fails cr_pane_map too, so every row becomes an N row and the
+# menu has no session to attach (those still running are listed as outside
+# claude-remote). That is loud. The one
 # harmful shape is a failure here while cr_pane_map succeeds (a transient error
 # between the two calls): the rows render, tier 2 answers all of them, and the
 # picker looks healthy while showing foreign names. Left as is — a TSV stream has
@@ -1837,12 +1884,12 @@ cr_pane_title_for_row() {
   cr_pane_title_clean "${hit%%$'\n'*}"
 }
 
-# The awk function dispname(): the name a session is shown AND found by, for the
-# current resolved S row — the session title (col 10), else abtop's project (col 4),
-# else the tmux name (col 2) minus its -<pid> suffix (col 3). One definition, spliced
-# in front of cr_format_rows (which ellipsises it) and cr_session_names (which keeps
-# it whole for --attach), so what the picker shows (before the ellipsis) is what
-# --attach matches. Col 4 is abtop's *live* project, so a session running in a git
+# The awk function dispname(): the name a session is shown AND found by, for the current
+# resolved row — the session title (col 10), else abtop's project (col 4), else the tmux
+# name (col 2, empty in an N row) minus its -<pid> suffix (col 3). One definition, spliced
+# in front of cr_format_rows (which ellipsises it) and cr_session_names (which keeps it
+# whole for --attach), so what the picker shows (before the ellipsis) is what --attach
+# matches. Col 4 is abtop's *live* project, so a session running in a git
 # worktree shows the worktree rather than the directory it was launched from.
 # SC2016: $2…$10 are awk fields, not shell expansions.
 # shellcheck disable=SC2016
@@ -1855,8 +1902,11 @@ function dispname(   n) {
 }
 '
 
-# cr_format_rows: stdin = cr_join output; stdout = one display line per S row,
-# TAB-separated as: <session>\t<human-text>. The session (col 1) is the attach key.
+# cr_format_rows [N]: stdin = cr_resolve_titles output; stdout = one display line per S
+# row, TAB-separated as: <session>\t<human-text>. The session (col 1) is the attach key.
+# With N it prints the N rows instead (for cr_footnote): the same columns, indented
+# rather than keyed, as there is nothing to attach, and ending in the origin rather than
+# the task, since how such a session was started is what helps to find it.
 # Display: <glyph> <name #pid> <ctx%> <model> <task>. The name is dispname()
 # (CR_NAME_AWK, shared with cr_session_names), ellipsised to 38 columns; its col 10
 # is owned by cr_resolve_titles. A -l label is invisible here — it lives on in the
@@ -1864,7 +1914,7 @@ function dispname(   n) {
 # the glyph and ctx% are ANSI-coloured and the pid is dimmed; otherwise plain.
 # Padding is computed on visible length so colours don't break column alignment.
 cr_format_rows() {
-  awk -F'\t' -v color="${CR_COLOR:-0}" "$CR_NAME_AWK"'
+  awk -F'\t' -v color="${CR_COLOR:-0}" -v kind="${1:-S}" "$CR_NAME_AWK"'
     function shortmodel(m) {
       if (m ~ /opus/) return "opus"
       if (m ~ /sonnet/) return "sonnet"
@@ -1900,15 +1950,17 @@ cr_format_rows() {
       match(s, "^.{" k - 1 "}")
       return substr(s, 1, RLENGTH) "…"
     }
-    $1 == "S" {
-      # $2 session, $3 pid, $4 project, $5 status, $6 ctx, $7 model, $8 task,
-      # $9 session_id, $10 resolved session title (pane title, else transcript —
+    $1 == kind {
+      # $2 session (empty in an N row), $3 pid, $4 project, $5 status, $6 ctx, $7 model,
+      # $8 task, $9 session_id, $10 resolved session title (pane title, else transcript —
       #    see cr_resolve_titles). tmux rejects control characters in a pane title,
-      #    so col 10 is safe for the column maths below either way.
+      #    so col 10 is safe for the column maths below either way. In an N row: the
+      #    name and, in $11, the origin (cr_outside_label).
       n++
-      s_session[n] = $2; s_pid[n] = $3; s_status[n] = $5; s_ctx[n] = $6 + 0
+      s_lead[n] = kind == "N" ? "  " : $2 "\t"
+      s_pid[n] = $3; s_status[n] = $5; s_ctx[n] = $6 + 0
       s_model[n] = shortmodel($7)
-      s_task[n] = vistrunc($8, 24)
+      s_last[n] = kind == "N" ? $11 : vistrunc($8, 24)
       s_name[n] = vistrunc(dispname(), 38)
       w = vislen(s_name[n]) + 2 + length($3)   # "<name> #<pid>", pid is ASCII
       if (w > width) width = w
@@ -1933,22 +1985,38 @@ cr_format_rows() {
           label = s_name[i] " #" s_pid[i] pad
           ctx_str = sprintf("%3d%%", ctx)
         }
-        printf "%s\t%s %s %s %-6s %s\n", s_session[i], g, label, ctx_str, s_model[i], s_task[i]
+        # Not %-6s: that pads by bytes too, and the dash for "no model" has three. A
+        # negative width would left-justify, i.e. add blanks behind a longer model.
+        gap = 6 - vislen(s_model[i])
+        model = s_model[i] sprintf("%*s", gap > 0 ? gap : 0, "")
+        printf "%s%s %s %s %s %s\n", s_lead[i], g, label, ctx_str, model, s_last[i]
       }
     }'
 }
 
-# cr_footnote: stdin = cr_join output; prints the non-attachable hint if N>0.
+# cr_footnote [<remark>]: stdin = cr_resolve_titles output; lists every N row under a
+# heading that ends in (<remark>), by default "nicht attachbar". Prints nothing when there
+# is none. Deliberately without a limit on the number of rows.
 cr_footnote() {
-  awk -F'\t' '$1 == "N" && ($2+0) > 0 {
-    print "(" $2 " weitere Claude-Session(s) laufen ohne claude-remote — nicht attachbar)"
-  }'
+  local rows
+  rows="$(cr_format_rows N)"
+  [ -z "$rows" ] || printf 'Ohne claude-remote (%s):\n%s\n' "${1:-nicht attachbar}" "$rows"
 }
 
 # cr_session_names: stdin = cr_resolve_titles output; stdout = "<session>\t<name>" per
 # S row, <name> being dispname() in full — the display ellipsises it, --attach must not.
 cr_session_names() {
   awk -F'\t' "$CR_NAME_AWK"'$1 == "S" { print $2 "\t" dispname() }'
+}
+
+# cr_outside_titled <title>: stdin = cr_resolve_titles output; 0 iff an N row has exactly
+# <title>. The project an untitled row is shown by does not count: an SDK job in project
+# "shop" says nothing about an ended session titled "shop". Read and compared as in
+# cr_find_session.
+cr_outside_titled() {
+  CR_FIND_NAME="$1" awk -F'\t' '
+    $1 == "N" && $10 "" == ENVIRON["CR_FIND_NAME"] "" { hit = 1 }
+    END { exit !hit }'
 }
 
 # cr_find_session <name>: stdin = "<session>\t<name>" lines (cr_session_names, or the
@@ -2038,9 +2106,10 @@ cr_shell_quote() {
 
 # cr_attach_lookup <name> -> cr_find_session's verdict over the live sessions (stdout),
 # plus a note on stderr where the verdict alone would mislead:
-# - "none" with abtop: the not-attachable footnote, since a claude running outside
-#   claude-remote cannot be found here, and resuming its conversation as the --attach
-#   hint suggests would start a second process on it.
+# - "none" with abtop: the sessions running outside claude-remote, since those cannot be
+#   found here, and resuming the conversation of one as the --attach hint suggests would
+#   start a second process on it. When <name> is exactly the title of one of them the
+#   verdict is "outside" instead, which the caller answers without that hint.
 # - Without abtop there are no titles, so only tmux names are searched. "none" then
 #   becomes a bare "ambiguous" (no candidates: the picker shows every session), as the
 #   name may belong to a session the plain list cannot name; an exact hit says that it
@@ -2049,7 +2118,10 @@ cr_attach_lookup() {
   local rows verdict
   if rows="$(cr_session_rows)"; then
     verdict="$(printf '%s\n' "$rows" | cr_session_names | cr_find_session "$1")"
-    [ "$verdict" = none ] && printf '%s\n' "$rows" | cr_footnote >&2
+    if [ "$verdict" = none ]; then
+      printf '%s\n' "$rows" | cr_footnote >&2
+      printf '%s\n' "$rows" | cr_outside_titled "$1" && verdict=outside
+    fi
   else
     verdict="$(cr_plain_session_lines | cr_find_session "$1")"
     case "$verdict" in
@@ -2063,7 +2135,8 @@ cr_attach_lookup() {
 # cr_join <panemap_file>
 # stdin: abtop TSV rows (pid \t project \t status \t ctx \t model \t task \t session_id)
 # stdout: 'S\t<session>\t<row>' for attachable claude sessions,
-#         then 'N\t<count>' for claude sessions with no matching tmux pane.
+#         'N\t\t<row>' for claude sessions with no matching tmux pane. The session
+#         column is there but empty, so both kinds have their fields in the same place.
 cr_join() {
   local panemap="$1"
   awk -F'\t' -v panefile="$panemap" '
@@ -2075,9 +2148,8 @@ cr_join() {
     {
       pid = $1
       if (pid in sess) { print "S\t" sess[pid] "\t" $0 }
-      else { miss++ }
+      else { print "N\t\t" $0 }
     }
-    END { print "N\t" miss + 0 }
   '
 }
 

@@ -1,3 +1,4 @@
+bats_require_minimum_version 1.5.0 # run --separate-stderr
 load helpers
 
 setup() { cr_setup; }
@@ -43,13 +44,6 @@ resolved_row() {
   [ "$output" = "Projects-7"$'\t'"$long" ]
   run cr_format_rows < <(resolved_row Projects-7 7 Projects "$long")
   [[ "$output" == *"…"* ]]
-}
-
-@test "cr_session_names ignores the not-attachable count row" {
-  source "$LIB"
-  run cr_session_names < <(printf 'N\t3\n')
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
 }
 
 # --- cr_find_session: the verdict --attach acts on ----------------------------------
@@ -231,7 +225,8 @@ titled_session() {
 }
 
 # abtop_fixture <pid>…: an abtop report listing each pid as a waiting claude session. A
-# pid no pane carries stands for a claude running outside claude-remote.
+# pid no pane carries stands for a claude running outside claude-remote — given a
+# $FAKE_PS_DIR/<pid>.lstart, without which it counts as ended and is not listed.
 abtop_fixture() {
   local f="${BATS_TEST_TMPDIR}/abtop.json" sep="" pid
   {
@@ -319,19 +314,90 @@ two_sessions() {
   two_sessions
   run claude-remote-pick --attach 'gibt es nicht' </dev/null
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Keine laufende Session „gibt es nicht“"* ]]
+  [[ "$output" == *"Keine attachbare Session „gibt es nicht“"* ]]
   [[ "$output" == *"claude-remote -- --resume 'gibt es nicht'"* ]]
   [ ! -e "$ATTACH_LOG" ]
 }
 
-@test "--attach mentions sessions running outside claude-remote when it finds none" {
+@test "--attach lists the sessions running outside claude-remote when it finds none" {
   # The --resume hint would start a second process on such a session's conversation.
   attach_spy
   abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
+  echo running >"$FAKE_PS_DIR/999999.lstart"
   run claude-remote-pick --attach outside </dev/null
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Keine laufende Session „outside“"* ]]
-  [[ "$output" == *"1 weitere Claude-Session(s) laufen ohne claude-remote"* ]]
+  [[ "$output" == *"Keine attachbare Session „outside“"* ]]
+  [[ "$output" == *"Ohne claude-remote (nicht attachbar):"* ]]
+  [[ "$output" == *"Projects #999999"* ]]
+}
+
+@test "--attach lists no outside session when it finds an attachable one" {
+  source "$LIB"
+  abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
+  echo running >"$FAKE_PS_DIR/999999.lstart"
+  run --separate-stderr cr_attach_lookup ABC-123
+  [ "$output" = $'exact\tProjects-1' ]
+  [ -z "$stderr" ]
+  run --separate-stderr cr_attach_lookup abc
+  [ "$output" = $'ambiguous\tProjects-1' ]
+  [ -z "$stderr" ]
+}
+
+@test "--attach says that a session of exactly that title runs outside claude-remote" {
+  # Not "Keine attachbare Session" below a list that shows it, and above all no --resume
+  # command, which would start a second process on its conversation.
+  attach_spy
+  abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
+  echo running >"$FAKE_PS_DIR/999999.lstart"
+  printf '{"name":"API-Umbau","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/999999.json"
+  run claude-remote-pick --attach API-Umbau </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"API-Umbau #999999"* ]]
+  [[ "$output" == *"Session „API-Umbau“ läuft ohne claude-remote und ist nicht attachbar."* ]]
+  [[ "$output" != *"Keine attachbare Session"* ]]
+  [[ "$output" != *"--resume"* ]]
+  [ ! -e "$ATTACH_LOG" ]
+  # only the whole name counts: anything else may still be an ended session
+  run claude-remote-pick --attach API </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Keine attachbare Session „API“"* ]]
+  [[ "$output" == *"--resume 'API'"* ]]
+}
+
+@test "--attach keeps the --resume hint when only an outside session's project has that name" {
+  # An untitled SDK job is shown by its project. That says nothing about an ended session
+  # the user named the same, so the way to continue that one must stay.
+  attach_spy
+  abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
+  echo running >"$FAKE_PS_DIR/999999.lstart"
+  printf '{"entrypoint":"sdk-py"}' >"$CR_SESSIONS_DIR/999999.json"
+  sed -i.bak 's/"project_name":"Projects"/"project_name":"warenkorb"/g' "$ABTOP_FIXTURE"
+  run claude-remote-pick --attach warenkorb </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"warenkorb #999999"* ]]
+  [[ "$output" == *"Keine attachbare Session „warenkorb“."* ]]
+  [[ "$output" == *"--resume 'warenkorb'"* ]]
+}
+
+@test "--attach prefers attachable sessions over an outside one of the same name" {
+  source "$LIB"
+  one="$(titled_session Projects-1 ABC-123)"
+  two="$(titled_session Projects-2 ABC-1234)"
+  abtop_fixture "$one" "$two" 999999
+  echo running >"$FAKE_PS_DIR/999999.lstart"
+  printf '{"name":"ABC-123","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/999999.json"
+  [ "$(cr_attach_lookup ABC-123)" = $'exact\tProjects-1' ]
+  # a partial match still opens the picker on its candidates
+  printf '{"name":"BC-1","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/999999.json"
+  [ "$(cr_attach_lookup BC-1)" = $'ambiguous\tProjects-1\tProjects-2' ]
+}
+
+@test "cr_outside_titled compares a title as text, not as a number" {
+  source "$LIB"
+  outside() { printf 'N\t\t41\tproj\tIdle\t1\topus\tt\tsid\t%s\tSDK\n' "$1"; }
+  outside 1000 | cr_outside_titled 1000
+  run cr_outside_titled 1e3 < <(outside 1000)
+  [ "$status" -ne 0 ]
 }
 
 @test "--attach never attaches the keychain anchor while abtop runs" {
@@ -423,7 +489,7 @@ exec cat '$ABTOP_FIXTURE'")"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Claude-Sessions:"* ]]
   [[ "$output" == *"proj-1"* ]]
-  [[ "$output" != *"Keine laufende Session"* ]]
+  [[ "$output" != *"Keine attachbare Session"* ]]
   [ ! -e "$ATTACH_LOG" ]
 }
 

@@ -131,7 +131,7 @@ Admin-SSH bleiben unberührt; ein zweiter, normaler Key bleibt als Wartungs-Bypa
 |------|-----------|
 | Keine Sessions | Picker zeigt nur „＋ neue Session" → fragt nach Verzeichnis (oder Default-Pfad) → startet dort `claude-remote` → attach |
 | `abtop` fehlt / Parsefehler | Automatischer Fallback auf `tmux list-sessions` |
-| Bare Claude (ohne `claude-remote`, nicht in tmux) | von abtop entdeckt, aber **nicht attachbar** → erscheint als Fußnote „N weitere Claude-Sessions laufen ohne `claude-remote` (nicht attachbar)", nicht im auswählbaren Menü |
+| Bare Claude (ohne `claude-remote`, nicht in tmux) | von abtop entdeckt, aber **nicht attachbar** → erscheint namentlich unter „Ohne claude-remote (nicht attachbar)", nicht im auswählbaren Menü |
 | Subagenten / Claude-Kindprozesse | Join matcht den Top-Level-Claude (= `pane_pid`), nicht die Kinder |
 | Gleichzeitiges Attach (Mac + iPad) | tmux spiegelt; `aggressive-resize on` → Größe folgt aktivem Client; Rotation/Resize → `SIGWINCH` |
 | Reboot | tmux-Server stirbt, Sessions weg (akzeptiert, dokumentiert) |
@@ -162,7 +162,7 @@ Testfälle:
 - **Namenslogik:** Start mit Fake-`claude` → Session existiert, Name
   `<base>-<pane_pid>`; Label-Variante; Label-Kollision hängt PID an.
 - **Picker-Join:** echte tmux-Session (Stub) + Fixture-abtop-JSON mit
-  passenden/nicht-passenden PIDs → korrekter Merge + „nicht attachbar"-Fußnote.
+  passenden/nicht-passenden PIDs → korrekter Merge + „nicht attachbar"-Liste.
 - **Fallback:** `abtop` aus PATH entfernt → `tmux ls`-Fallback greift.
 - **Manuelle Abnahme-Checkliste** (nicht automatisierbar): Blink-Round-Trip —
   verbinden → Picker → auswählen → attach → detach → zurück im Picker → beenden.

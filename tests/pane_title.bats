@@ -346,9 +346,9 @@ JSON
   [[ "$output" == *"Claude Code"* ]]
 }
 
-@test "cr_resolve_titles passes non-S rows through untouched" {
+@test "cr_resolve_titles passes rows of another kind through untouched" {
   source "$LIB"
   printf '%s\t%s\n' 4242 "${PFX}aus-pane" >"$MAP"
-  run resolve_rows "$MAP" $'N\t3'
-  [ "$output" = $'N\t3' ]
+  run resolve_rows "$MAP" $'X\t3'
+  [ "$output" = $'X\t3' ]
 }

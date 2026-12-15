@@ -36,7 +36,7 @@ JSON
   [[ "$output" == *"(abtop nicht verfügbar"* ]]
 }
 
-@test "--list lists the live session and counts the bogus one in the footnote" {
+@test "--list lists the live session on stdout and the outside one in the footnote" {
   pid="$(cr_make_session live)"
   fixture="$(mktemp)"
   cat > "$fixture" <<JSON
@@ -46,20 +46,22 @@ JSON
 ] }
 JSON
   export ABTOP_FIXTURE="$fixture"
-  run claude-remote-pick --list
+  echo running >"$FAKE_PS_DIR/999999.lstart"
+  run --separate-stderr claude-remote-pick --list
   [ "$status" -eq 0 ]
   # the display shows abtop's live project, not the frozen tmux session name…
   [[ "$output" == *"liveproj #"* ]]
   # …while the attach key (column 1) stays the tmux session name
   [[ "$output" == "live"$'\t'* ]]
-  # the bogus (non-attachable) session is NOT shown as a selectable row
+  # the outside (non-attachable) session is NOT shown as a selectable row
   [[ "$output" != *"ghostproj"* ]]
-  # exactly one non-attachable session reported in the footnote
-  [[ "$output" == *"1 weitere"* ]]
+  # …but by name in the footnote
+  [[ "$stderr" == *"ghostproj #999999"* ]]
 }
 
-# A live and a bogus (not attachable) session, so --list has a footnote to print.
+# A live session and one outside claude-remote, so --list has a footnote to print.
 live_and_ghost_fixture() {
+  echo running >"$FAKE_PS_DIR/999999.lstart"
   fixture="$BATS_TEST_TMPDIR/abtop.json"
   cat > "$fixture" <<JSON
 { "sessions": [
@@ -80,8 +82,9 @@ JSON
   # stdout holds session rows only, so `| cut -f1` yields attach keys
   [ "$(cut -f1 <<<"$output")" = "live" ]
   [[ "$output" == *"liveproj #"* ]]
-  [ "${#stderr_lines[@]}" -eq 1 ]
-  [[ "$stderr" == *"1 weitere"* ]]
+  [ "${#stderr_lines[@]}" -eq 2 ]
+  [ "${stderr_lines[0]}" = "Ohne claude-remote (nicht attachbar):" ]
+  [[ "${stderr_lines[1]}" == *"ghostproj #999999"* ]]
   # a list, not a launch: the server still holds the one session
   [ "$($CR_TMUX list-sessions -F '#{session_name}')" = "live" ]
 }

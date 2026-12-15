@@ -24,7 +24,7 @@ snapshots() { find "$CR_RESTART_DIR" -maxdepth 1 -name 'claude-remote-restart-*'
 restorable() {
   printf 'claude --brief\n' >"$FAKE_PS_DIR/$1.args"
   printf 'Mon Nov 16 19:56:19 2026\n' >"$FAKE_PS_DIR/$1.lstart"
-  printf '{"sessionId":"%s","kind":"interactive","status":"idle","procStart":"Mon Nov 16 19:56:19 2026"}' \
+  printf '{"sessionId":"%s","kind":"interactive","status":"idle","procStart":"Mon Nov 16 19:56:19 2026","name":"Warenkorb","nameSource":"user","entrypoint":"cli"}' \
     "$2" >"$CR_SESSIONS_DIR/$1.json"
 }
 

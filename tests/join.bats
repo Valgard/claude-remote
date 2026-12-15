@@ -3,7 +3,7 @@ load helpers
 setup() { cr_setup; }
 teardown() { cr_teardown; }
 
-@test "cr_join marks attachable sessions S and counts the rest N" {
+@test "cr_join marks attachable sessions S and the rest N, in the same columns" {
   # pane map: pid 84717 is in tmux as session 'cr', 90001 is NOT.
   panemap="$(mktemp)"
   printf '84717\tcr\n' > "$panemap"
@@ -13,16 +13,17 @@ teardown() { cr_teardown; }
   run bash -c "source '${REPO_ROOT}/lib/claude-remote-lib.sh'; printf '%s\n' \"\$1\" | cr_join \"\$2\"" _ "$abtop_rows" "$panemap"
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" == S$'\t'cr$'\t'84717$'\t'claude-remote$'\t'Executing$'\t'* ]]
-  [[ "${lines[1]}" == N$'\t'1 ]]
+  # the session column stays empty: there is no tmux session to attach
+  [ "${#lines[@]}" -eq 2 ]
+  [ "${lines[1]}" = $'N\t\t90001\tdemo\tIdle\t12\tsonnet\t' ]
 }
 
-@test "cr_join reports N=0 when all sessions are attachable" {
+@test "cr_join emits no N row when all sessions are attachable" {
   panemap="$(mktemp)"
   printf '84717\tcr\n' > "$panemap"
   abtop_rows="$(printf '84717\tclaude-remote\tExecuting\t49\topus\tx\n')"
   run bash -c "source '${REPO_ROOT}/lib/claude-remote-lib.sh'; printf '%s\n' \"\$1\" | cr_join \"\$2\"" _ "$abtop_rows" "$panemap"
   [ "$status" -eq 0 ]
-  # bash 3.2 (macOS stock) has no negative array subscripts; index the last
-  # element via the computed length instead.
-  [[ "${lines[$((${#lines[@]} - 1))]}" == N$'\t'0 ]]
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" == S$'\t'* ]]
 }

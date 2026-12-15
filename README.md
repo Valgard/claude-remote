@@ -164,10 +164,10 @@ Lists running Claude sessions and lets you attach to one.
 
 When a session ends (you quit Claude, or it exits), the few lines Claude prints on its way out — e.g. the session id for `claude --resume` — are shown to you instead of a bare tmux `[exited]`. In the picker you press a key to dismiss them and return to the menu; with the direct `claude-remote` wrapper, and after `claude-remote-pick --attach`, they simply remain in your scrollback.
 
-- `--list` — prints the menu non-interactively (one `session<TAB>display` line per session) and exits; `claude-remote --list` does the same. Useful for scripting or debugging. Notes — the non-attachable footnote, or that `abtop` is unavailable — are written to stderr (not stdout). The exit status is always 0, so an empty list does not tell "no sessions" apart from "tmux could not be queried".
+- `--list` — prints the menu non-interactively (one `session<TAB>display` line per session) and exits; `claude-remote --list` does the same. Useful for scripting or debugging. Notes — the Claude sessions running outside claude-remote, or that `abtop` is unavailable — are written to stderr (not stdout). The exit status is always 0, so an empty list does not tell "no sessions" apart from "tmux could not be queried".
 - `--restart` — restarts the tmux server without showing the menu (see [Restarting the server](#restarting-the-server)).
 - `--save` / `--restore [<file>]` — the same as `claude-remote --save` / `claude-remote --restore` (see [Keeping sessions across a Mac restart](#keeping-sessions-across-a-mac-restart)).
-- `--attach <name>` (short `-a <name>`) — attaches straight to the running session the picker shows as `<name>`, e.g. one you started on the iPad and now want to continue on the Mac: `claude-remote-pick --attach ABC-123`. `<name>` is the name as the picker displays it, in full even where the list cuts it short, or the exact tmux session name (`Projects-28211`). Quote a name that contains spaces. An exact, case-sensitive match on exactly one session attaches; when you detach you are back at your shell prompt, not in the menu, and the exit status is tmux's (1 if it refused, e.g. when run inside a tmux session). Several sessions of that name, or only partial matches (a substring of the name or the tmux name, any case), open the picker on just those sessions instead, so a near miss never lands you in the wrong one; refresh (`Ctrl-R` / `r`) to see every session. If nothing matches, it says so and exits 1, notes any Claude sessions running outside claude-remote (it cannot reach those), and names `claude-remote -- --resume <name>` for a session that has ended. Without `abtop` there are no titles, so only tmux session names are searched, and a name that matches none opens the picker on every session. The iPad's forced command passes no arguments, so this is for a terminal on the Mac.
+- `--attach <name>` (short `-a <name>`) — attaches straight to the running session the picker shows as `<name>`, e.g. one you started on the iPad and now want to continue on the Mac: `claude-remote-pick --attach ABC-123`. `<name>` is the name as the picker displays it, in full even where the list cuts it short, or the exact tmux session name (`Projects-28211`). Quote a name that contains spaces. An exact, case-sensitive match on exactly one session attaches; when you detach you are back at your shell prompt, not in the menu, and the exit status is tmux's (1 if it refused, e.g. when run inside a tmux session). Several sessions of that name, or only partial matches (a substring of the name or the tmux name, any case), open the picker on just those sessions instead, so a near miss never lands you in the wrong one; refresh (`Ctrl-R` / `r`) to see every session. If nothing matches, it says so and exits 1, lists any Claude sessions running outside claude-remote (it cannot reach those), and names `claude-remote -- --resume <name>` for a session that has ended, unless `<name>` is the title of one of those listed. Without `abtop` there are no titles, so only tmux session names are searched, and a name that matches none opens the picker on every session. The iPad's forced command passes no arguments, so this is for a terminal on the Mac.
 - `--help` (short `-h`) — prints a short summary of the flags, the menu keys and the exit statuses on stdout (`claude-remote-pick --help | less` pages it), then exits 0 without opening the menu.
 - Without flags — interactive picker. If `fzf` is installed and the picker runs on a terminal, sessions are chosen via fuzzy search (Enter attaches, `Ctrl-X` ends the highlighted session, `Ctrl-R` refreshes the list, `Ctrl-T` restarts the tmux server, `ESC` quits); otherwise a numbered menu is shown (select a number to attach, `k<n>` ends session `n`, `r` refreshes, `s` restarts the tmux server, `q` quits). Ending a session asks for confirmation first (`beenden? [j/N]`, default No) and then runs `tmux kill-session` on it. Either way, a `＋ neue Session` entry starts a new session (prompts for a directory). At that prompt you can type a bare project name (no `/`, no leading `~`) and it resolves to a directory under `$CR_NEW_DIR` (default `~/Projects`) — so `myproject` means `~/Projects/myproject`, sparing you the awkward `~`/long-absolute-path typing on a remote keyboard; if it doesn't exist yet you're asked whether to create it (`Anlegen? [j/N]`). An empty input uses `$CR_NEW_DIR` itself, and explicit paths (`~/…`, `$HOME/…`, `/abs`) are taken as typed. Refreshing re-queries `abtop`/`tmux` so newly started or exited sessions show up without leaving the picker.
 
@@ -199,7 +199,7 @@ claude-remote --save      # before restarting the Mac
 claude-remote --restore   # after logging in again
 ```
 
-`--save` records every session as the restart does: its exact session id, start directory and launch arguments, and whether it can be restored. It stops nothing, and it works from inside a session too. The record goes to `~/.local/state/claude-remote/sessions.tsv` (`$XDG_STATE_HOME/claude-remote/` when that is set), readable only by you. To put it elsewhere, set `CR_SAVE_FILE` where both `--save` and `--restore` see it (e.g. `~/.zshenv`), not in one shell only. It prints how many sessions can be restored, the ones that are mid-turn (let them finish before you restart, or that turn is lost; the conversation itself is not), the ones that last worked in another directory (they come back in their start directory, e.g. outside the git worktree they had moved into), and the ones that cannot be restored, with the reason, e.g. a start directory that no longer exists. Claude sessions running outside claude-remote (a plain terminal tab) cannot be saved; `--save` says how many there are when `abtop` can see them. Sessions you start after the save are not in it, and a `/clear` afterwards gives that session a new id, so the restore brings back the conversation from before the `/clear`; save again right before the restart. Exit status: 0 saved, 1 not saved.
+`--save` records every session as the restart does: its exact session id, start directory and launch arguments, and whether it can be restored. It stops nothing, and it works from inside a session too. The record goes to `~/.local/state/claude-remote/sessions.tsv` (`$XDG_STATE_HOME/claude-remote/` when that is set), readable only by you. To put it elsewhere, set `CR_SAVE_FILE` where both `--save` and `--restore` see it (e.g. `~/.zshenv`), not in one shell only. It prints how many sessions can be restored, the ones that are mid-turn (let them finish before you restart, or that turn is lost; the conversation itself is not), the ones that last worked in another directory (they come back in their start directory, e.g. outside the git worktree they had moved into), and the ones that cannot be restored, with the reason, e.g. a start directory that no longer exists. Claude sessions running outside claude-remote (a plain terminal tab) cannot be saved; `--save` lists them when `abtop` can see them. Sessions you start after the save are not in it, and a `/clear` afterwards gives that session a new id, so the restore brings back the conversation from before the `/clear`; save again right before the restart. Exit status: 0 saved, 1 not saved.
 
 Each `--save` replaces the previous one, which it keeps as `sessions.tsv.prev` (and names). So a save you take by mistake, e.g. after the restart with only one new session running and before the restore, loses nothing: `claude-remote --restore ~/.local/state/claude-remote/sessions.tsv.prev` brings the fuller one back. A save without a single restorable session is refused and changes nothing.
 
@@ -209,10 +209,10 @@ The display columns when `abtop` is available — a status glyph, a name with it
 `#pid`, the context-window %, the shortened model, and the current task:
 
 ```
-  ► Picker zeigt PID statt Session-Namen #40787    49% opus   Bash make test
-  ◐ pixaki-adapter #56281                          93% sonnet waiting for input
-  ► MSM offene Aufgaben #64023                     33% opus   Edit tests/test_x.py
-  ○ core_keeper #9                                  5% —      idle here
+  ► Picker zeigt PID statt Session-Namen #40787  49% opus   Bash make test
+  ◐ pixaki-adapter #56281                        93% sonnet waiting for input
+  ► MSM offene Aufgaben #64023                   33% opus   Edit tests/test_x.py
+  ○ core_keeper #9                                5% —      idle here
 ```
 
 The name is the most specific one available: whatever the session currently calls
@@ -225,6 +225,20 @@ seconds. Two sessions in the same directory are told apart by
 their title where there is one — otherwise they differ only in the `#pid`. A `-l` label is not shown here; it lives on in
 the tmux session name, which stays the attach key. Names longer than 38 characters
 are shortened with `…`, and the column adapts to the widest name on screen.
+
+Claude sessions that run outside claude-remote cannot be attached. When `abtop` sees
+any, they are listed as plain text under a heading of their own, not as entries to
+choose: above the sessions with `fzf`, below them in the numbered menu.
+
+```
+Ohne claude-remote (nicht attachbar):
+  ○ api-rewrite #70211   34% opus   Terminal
+  ► nightly-jobs #65188   0% —      SDK
+```
+
+The name is the session's title, or the project if it has none. The last column says
+where the session comes from: `Terminal` for an interactive `claude` typed into a shell,
+`SDK` for one that a program runs (the Agent SDK or `claude -p`), otherwise the origin as Claude Code names it (e.g. `claude-desktop`), or `—` if unknown.
 
 Glyphs: `►` executing/thinking · `◐` waiting · `○` idle. On a terminal the glyph
 and context-% are colour-coded (green/yellow/red); `--list` output stays plain for
@@ -316,8 +330,8 @@ The following checks require a live TTY, a running tmux server, or the iPad. The
 3. **Remote attach from iPad**
    Connect from the iPad: `ssh macbook.local` (using the restricted key). Confirm the picker menu appears immediately. Select the `demo` session → confirm attachment. Press `Ctrl-b d` → confirm you land back in the picker. Press `q` → confirm the SSH connection closes.
 
-4. **Non-attachable session footnote**
-   Start a bare `claude` invocation (not through the wrapper — e.g., run `claude` directly without `claude-remote`). Run `claude-remote-pick`. Confirm this session does **not** appear as a selectable entry but shows up in the non-attachable footnote line at the bottom of the menu.
+4. **Sessions outside claude-remote**
+   Start a bare `claude` invocation (not through the wrapper — e.g., run `claude` directly without `claude-remote`). Run `claude-remote-pick`. Confirm this session does **not** appear as a selectable entry but is listed (by its project until it has a title) under `Ohne claude-remote (nicht attachbar):`, with `Terminal` as its origin.
 
 5. **abtop fallback**
    Temporarily rename the `abtop` binary (e.g., `mv $(which abtop) $(which abtop).bak`). Run `claude-remote-pick`. Confirm sessions are still listed via the tmux fallback and the fallback notice is shown. Restore the binary afterwards.
