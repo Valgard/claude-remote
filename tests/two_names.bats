@@ -12,27 +12,6 @@ teardown() {
   cr_teardown
 }
 
-# attach_spy: a tmux that records an attach instead of performing it (`run` has no terminal
-# to attach) and exits it with $ATTACH_RC (default 0).
-attach_spy() {
-  ATTACH_LOG="$BATS_TEST_TMPDIR/attached"
-  CR_TMUX="$(stub tmux-spy "if [ \"\$1\" = attach ]; then printf '%s\n' \"\$*\" >>'$ATTACH_LOG'; exit \"\${ATTACH_RC:-0}\"; fi
-exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
-  export CR_TMUX
-}
-
-# one_session: one attachable session, tmux name Projects-1, shown as ABC-123, and an
-# attach_spy.
-one_session() {
-  local pid
-  pid="$(cr_make_session Projects-1)"
-  $CR_TMUX select-pane -t Projects-1 -T '✳ ABC-123'
-  printf '{ "sessions": [{ "agent_cli":"claude","pid":%s,"project_name":"Projects","status":"Waiting","model":"opus","context_percent":5,"current_task":"waiting" }] }\n' \
-    "$pid" >"$BATS_TEST_TMPDIR/abtop.json"
-  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/abtop.json"
-  attach_spy
-}
-
 sessions() { $CR_TMUX list-sessions -F '#{session_name}'; }
 
 @test "claude-remote-pick is a relative symlink to claude-remote" {

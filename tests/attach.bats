@@ -204,16 +204,6 @@ exit 0'
 
 # --- claude-remote-pick --attach, end to end -----------------------------------------
 
-# A tmux that records every attach instead of performing it (there is no terminal to
-# attach under `run`) and passes everything else to the test's own server. The attach
-# exits with $ATTACH_RC (default 0), standing in for a tmux that refuses to attach.
-attach_spy() {
-  ATTACH_LOG="${BATS_TEST_TMPDIR}/attached"
-  CR_TMUX="$(stub tmux-spy "if [ \"\$1\" = attach ]; then printf '%s\n' \"\$*\" >>'$ATTACH_LOG'; exit \"\${ATTACH_RC:-0}\"; fi
-exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
-  export CR_TMUX
-}
-
 # titled_session <name> <title>: a fake-claude session whose pane carries <title> as
 # Claude Code would set it; echoes the pane pid.
 titled_session() {
