@@ -92,6 +92,68 @@ menus_drawn() { grep -c 'Claude-Sessions:' <<<"$output"; }
   [ "$(menus_drawn)" -eq 3 ]
 }
 
+# --- no file can be created, e.g. the disk is full --------------------------------------
+
+# no_files <command…>: run it, and all it starts, with every creation of a file denied.
+# Under macOS' bash 3.2 that also fails each here-string, for which it writes a temporary
+# file; it is the bash an SSH forced command's minimal PATH finds.
+no_files() { sandbox-exec -p '(version 1)(allow default)(deny file-write-create)' "$@"; }
+
+need_sandbox() {
+  no_files /usr/bin/true 2>/dev/null || skip "sandbox-exec not usable here"
+  [ -x /bin/bash ] || skip "no /bin/bash"
+  # The premise: without it the tests below would pass for nothing.
+  run no_files /bin/bash -c 'mktemp -d'
+  [ "$status" -ne 0 ]
+}
+
+@test "menu: with no file to be created it still lists the sessions and attaches" {
+  need_sandbox
+  one_session
+  : >"$ATTACH_LOG" # appending to an existing file stays allowed
+  export CR_EXIT_DIR="$BATS_TEST_TMPDIR/exit"
+  mkdir -p "$CR_EXIT_DIR"
+  run no_files /bin/bash "$REPO_ROOT/bin/claude-remote-pick" <<<$'1\nq'
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'ABC-123' <<<"$output")" -eq 2 ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [[ "$output" != *"temp"* ]]
+}
+
+@test "menu: with no file to be created an undecided --attach still narrows the list" {
+  need_sandbox
+  one_session
+  cr_make_session andere >/dev/null
+  run no_files /bin/bash "$REPO_ROOT/bin/claude-remote" --attach abc <<<$'r\nq'
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'ABC-123' <<<"$output")" -eq 2 ]
+}
+
+@test "menu: with no file to be created the new session's directory is still read" {
+  need_sandbox
+  one_session
+  run no_files /bin/bash "$REPO_ROOT/bin/claude-remote-pick" <<<$'2\n/gibt/es/nicht\nq'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Kein Verzeichnis: /gibt/es/nicht"* ]]
+}
+
+@test "cr_pick_fzf: with no file to be created the choice still arrives" {
+  need_sandbox
+  pick() { no_files /bin/bash -c '. "$1"; cr_pick_fzf "" $'"'s-1\\tSession eins'"'' _ "$REPO_ROOT/lib/claude-remote-lib.sh"; }
+  stub fzf 'cat >/dev/null; printf "\ns-1\tSession eins\n"' >/dev/null
+  run pick
+  [ "$output" = "s-1" ]
+  stub fzf 'cat >/dev/null; printf "ctrl-x\ns-1\tSession eins\n"' >/dev/null
+  run pick
+  [ "$output" = $'__KILL__\ts-1' ]
+  stub fzf 'cat >/dev/null; printf "ctrl-r\n"' >/dev/null
+  run pick
+  [ "$output" = "__RELOAD__" ]
+  stub fzf 'cat >/dev/null; exit 130' >/dev/null
+  run pick
+  [ "$output" = "__QUIT__" ]
+}
+
 # --- the two streams of --list and the menu --------------------------------------------
 
 @test "menu: the sessions outside claude-remote stand below the entries" {

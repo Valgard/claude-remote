@@ -2089,20 +2089,32 @@ cr_plain_session_lines() {
     awk -F'\t' -v anchor="$CR_ANCHOR" '$1 != anchor'
 }
 
-# cr_menu_lines -> "session<TAB>display" lines (stdout) for attachable sessions,
-# plus a footnote on stderr. Falls back to a raw tmux session list if abtop is
-# unavailable. Prints nothing (status 0) when abtop works but no claude sessions run.
-cr_menu_lines() {
+# cr_read_menu: sets CR_MENU to the "session<TAB>display" lines of the attachable sessions
+# and CR_FOOTNOTE to the note that goes with them, each empty when there is none. Falls
+# back to a raw tmux session list if abtop is unavailable. Through variables, because the
+# picker needs the two apart and a temporary file to tell them apart by is what a full disk
+# refuses: the menu then came up empty, as if no session were running.
+cr_read_menu() {
   local joined
+  CR_MENU="" CR_FOOTNOTE=""
   if joined="$(cr_session_rows)"; then
-    [ -z "$joined" ] && return 0
-    printf '%s\n' "$joined" | cr_format_rows
-    printf '%s\n' "$joined" | cr_footnote >&2
+    [ -n "$joined" ] || return 0
+    CR_MENU="$(printf '%s\n' "$joined" | cr_format_rows)"
+    CR_FOOTNOTE="$(printf '%s\n' "$joined" | cr_footnote)"
   else
     # Two identical columns keep the "session<TAB>display" contract the loop expects.
-    cr_plain_session_lines
-    echo "(abtop nicht verfügbar — reduzierte Anzeige)" >&2
+    CR_MENU="$(cr_plain_session_lines)"
+    CR_FOOTNOTE="(abtop nicht verfügbar — reduzierte Anzeige)"
   fi
+}
+
+# cr_menu_lines: cr_read_menu's lines on stdout and its footnote on stderr, for --list.
+# Prints nothing when there is neither.
+cr_menu_lines() {
+  local CR_MENU CR_FOOTNOTE
+  cr_read_menu
+  [ -z "$CR_MENU" ] || printf '%s\n' "$CR_MENU"
+  [ -z "$CR_FOOTNOTE" ] || printf '%s\n' "$CR_FOOTNOTE" >&2
 }
 
 # cr_shell_quote <string>: <string> in single quotes, each ' inside written as '\'', so
@@ -2415,10 +2427,12 @@ cr_pick_fzf() {
   local out key chosen sess
   out="$(printf '%s\n' "${lines[@]}" |
     CR_FZF_OUTSIDE="$footnote" SHELL=/bin/sh fzf "${opts[@]}" --header="$header")" || true
+  # Not a here-string: bash 3.2 writes a temporary file for one, and a full disk would
+  # turn the choice into "quit".
   {
     IFS= read -r key
     IFS= read -r chosen
-  } <<<"$out"
+  } < <(printf '%s\n' "$out")
   if [ "$key" = "ctrl-r" ]; then
     echo "__RELOAD__"
   elif [ "$key" = "ctrl-t" ]; then

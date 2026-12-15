@@ -277,32 +277,31 @@ fi
 # Uses fzf when available and stdout is a terminal; otherwise a numbered menu.
 # Interactive output goes to a terminal, so colourise (fzf gets --ansi; the numbered
 # menu prints to the terminal directly). --list stays plain (CR_COLOR unset).
+# Needs no temporary file, so a full disk does not cut the user off from their sessions:
+# no mktemp here, and process substitutions instead of here-strings, for which bash 3.2
+# (the one an SSH forced command finds) writes a file.
 export CR_COLOR=1
 while true; do
   # Reap stale post-exit captures (drain no longer deletes, so several clients of
   # a multi-client session can each read it; old files are cleaned out of band).
   cr_reap_exit_files
-  tmpd="$(mktemp -d)"
-  cr_menu_lines >"${tmpd}/menu" 2>"${tmpd}/foot" || true
+  cr_read_menu # -> CR_MENU, CR_FOOTNOTE
   # An undecided --attach narrows the first draw to its candidates. Should none of them
   # be listed any more (ended meanwhile), the whole list shows rather than an empty one.
-  if [ -n "$pick_only" ] && cr_filter_menu "$pick_only" <"${tmpd}/menu" >"${tmpd}/only" &&
-    [ -s "${tmpd}/only" ]; then
-    mv "${tmpd}/only" "${tmpd}/menu"
+  if [ -n "$pick_only" ]; then
+    only="$(printf '%s\n' "$CR_MENU" | cr_filter_menu "$pick_only")"
+    [ -z "$only" ] || CR_MENU="$only"
   fi
   pick_only=""
   menu=()
-  while IFS= read -r line; do [ -n "$line" ] && menu+=("$line"); done <"${tmpd}/menu"
-  footnote=""
-  [ -s "${tmpd}/foot" ] && footnote="$(cat "${tmpd}/foot")"
-  rm -rf "${tmpd}"
+  while IFS= read -r line; do [ -n "$line" ] && menu+=("$line"); done < <(printf '%s\n' "$CR_MENU")
 
   # Pass the menu lines as args, but never inject a spurious empty arg when the
   # menu is empty (would break ${#menu[@]} under bash 3.2 + set -u in a forced cmd).
   if [ "${#menu[@]}" -gt 0 ]; then
-    pick_args=("$footnote" "${menu[@]}")
+    pick_args=("$CR_FOOTNOTE" "${menu[@]}")
   else
-    pick_args=("$footnote")
+    pick_args=("$CR_FOOTNOTE")
   fi
   if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then
     selection="$(cr_pick_fzf "${pick_args[@]}")"
@@ -324,7 +323,7 @@ while true; do
       # under CR_NEW_DIR) plus ~/$HOME expansion, tagging the result bare|path. A
       # missing bare-name dir is offered for creation; a missing explicit path is
       # still rejected (no surprising mkdir of a mistyped absolute path).
-      IFS=$'\t' read -r kind dir <<<"$(cr_resolve_new_dir "$input")"
+      IFS=$'\t' read -r kind dir < <(cr_resolve_new_dir "$input")
       if [ ! -d "$dir" ]; then
         if [ "$kind" = bare ]; then
           read -r -p "$(printf 'Verzeichnis %s existiert nicht. Anlegen? [j/N] ' "$dir")" yn || yn=""
