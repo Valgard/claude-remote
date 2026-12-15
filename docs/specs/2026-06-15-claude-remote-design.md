@@ -2,6 +2,9 @@
 
 **Datum:** 2026-06-15
 **Status:** Design abgenommen, bereit für Implementierungsplan
+**Nachtrag 2026-12-15:** Die Session-Daten kommen nicht mehr von `abtop`, sondern von
+`claude agents --json` und aus den Transkripten, siehe
+[ADR-005](../adrs/005-sessions-from-claude-agents.md).
 
 ## Problem
 

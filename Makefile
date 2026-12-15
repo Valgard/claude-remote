@@ -3,7 +3,7 @@ test:
 	bats tests/
 
 lint:
-	shellcheck bin/claude-remote lib/claude-remote-lib.sh lib/abtop-path/lsof install.sh
+	shellcheck bin/claude-remote lib/claude-remote-lib.sh install.sh
 
 fmt:
 	shfmt -w -i 2 -ci bin/ lib/ install.sh

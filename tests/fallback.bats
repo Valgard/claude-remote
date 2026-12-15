@@ -4,77 +4,64 @@ load helpers
 setup() { cr_setup; }
 teardown() { cr_teardown; }
 
-@test "--list shows abtop-enriched rows for attachable sessions" {
-  pid="$(cr_make_session proj)"
-  # Build an abtop fixture whose pid matches the live pane pid.
-  fixture="$(mktemp)"
-  cat > "$fixture" <<JSON
-{ "sessions": [ { "agent_cli":"claude","pid":${pid},"project_name":"proj","status":"Idle","model":"opus","context_percent":7,"current_task":"hello" } ] }
-JSON
-  export ABTOP_FIXTURE="$fixture"
+@test "--list shows status, context, model and what each session is doing" {
+  a_claude "$(cr_make_session ruht)" eins idle sid-a
+  a_claude "$(cr_make_session rechnet)" zwei busy sid-b
+  a_claude "$(cr_make_session fragt)" drei waiting sid-c 'permission prompt'
+  transcript sid-a "$(turn claude-opus-5-5 70000)"
+  transcript sid-b "$(turn claude-sonnet-5-5 500000 "$(tool t1 Edit '{"file_path":"/x/src/main.rs"}')")"
+  transcript sid-c "$(turn claude-opus-5-5 850000)"
   run claude-remote-pick --list
   [ "$status" -eq 0 ]
-  [[ "$output" == *"proj"* ]]
-  [[ "$output" == *"○"* ]] # Idle renders as a glyph, not the word
-  [[ "$output" == *"hello"* ]]
+  [ "${#lines[@]}" -eq 3 ]
+  grep -qE '^ruht	○ eins #[0-9]+ +7% opus +$' <<<"$output"
+  grep -qE '^rechnet	► zwei #[0-9]+ +50% sonnet Edit main\.rs$' <<<"$output"
+  grep -qE '^fragt	◐ drei #[0-9]+ +85% opus +wartet auf Freigabe$' <<<"$output"
 }
 
-@test "--list is empty when abtop reports no claude sessions" {
-  fixture="$(mktemp)"; printf '{ "sessions": [] }' > "$fixture"
-  export ABTOP_FIXTURE="$fixture"
+@test "--list is empty when claude reports no session and none is ours" {
+  no_claude
   run claude-remote-pick --list
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  $CR_TMUX new-session -d -s shell -- sh
+  run claude-remote --list
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
 
-@test "--list and --attach fall back to tmux when abtop sees no session though claude runs" {
-  # Without a working ps abtop reports an empty list and exits 0; the menu then came up
-  # empty, without a word, while every session was still running.
-  cr_claude_pane lebt
-  printf '{ "sessions": [] }' >"$BATS_TEST_TMPDIR/none.json"
-  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/none.json"
-  run --separate-stderr claude-remote --list
-  [ "$status" -eq 0 ]
-  [ "$(cut -f1 <<<"$output")" = "lebt" ]
-  [ "$stderr" = "(abtop sieht keine Session — reduzierte Anzeige)" ]
-  attach_spy
-  run claude-remote --attach lebt </dev/null
-  [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t =lebt" ]
-  [[ "$output" == *"(abtop sieht keine Session — nur Titel und Namen aus tmux durchsucht)"* ]]
-}
-
-@test "--list falls back for a claude whose process has another name, too" {
-  # The native installer names the file after its version, a shim reports its interpreter.
-  # A session claude-remote launched is known by the pid in its name (the stub runs sleep).
+@test "a session claude-remote started is listed and attachable before claude reports it" {
+  # It may still be loading its .envrc. Missing without a word, it would look as if gone.
   cd "$BATS_TEST_TMPDIR"
-  sess="$(claude-remote --no-attach -l proj 2>/dev/null)"
-  [ "$($CR_TMUX display-message -p -t "$sess" '#{pane_current_command}')" != claude ]
-  printf '{ "sessions": [] }' >"$BATS_TEST_TMPDIR/none.json"
-  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/none.json"
+  neu="$(claude-remote --no-attach -l neu 2>/dev/null)"
+  a_claude "$(cr_make_session alt)" bekannt
   run --separate-stderr claude-remote --list
-  [ "$(cut -f1 <<<"$output")" = "$sess" ]
-  [[ "$stderr" == *"abtop sieht keine Session"* ]]
-}
-
-@test "--attach finds a tmux name when abtop takes too long, and says why only those" {
-  cr_make_session lebt >/dev/null
-  attach_spy
-  export CR_ABTOP="$(stub abtop-slow 'exec sleep 60')" CR_ABTOP_TIMEOUT=1
-  run claude-remote --attach lebt </dev/null
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t =lebt" ]
-  [[ "$output" == *"(abtop braucht länger als 1 s — nur Titel und Namen aus tmux durchsucht)"* ]]
+  [ -z "$stderr" ]
+  [ "${#lines[@]}" -eq 2 ]
+  [[ "${lines[0]}" == "alt	○ bekannt #"* ]]
+  grep -qE "^$neu	· neu #${neu##*-} +— —" <<<"${lines[1]}"
+  attach_spy
+  run claude-remote --attach "$neu" </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =$neu" ]
+  # By its title, too, once it has one; and when claude reports nobody at all.
+  $CR_TMUX select-pane -t "=$neu:" -T '✳ Umbau'
+  no_claude
+  run claude-remote --attach Umbau </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$ATTACH_LOG")" -eq 2 ]
+  [ "$(tail -n 1 "$ATTACH_LOG")" = "attach -t =$neu" ]
 }
 
-@test "without abtop the list still names each session by its title" {
+@test "without a report the list still names each session by its title" {
   # "Projects-48394" tells nobody which of ten sessions it is. Claude Code's own title is in
   # tmux; a pane without one (untitled, or never set by claude) keeps the tmux name alone.
   for s in mit-titel ohne-titel fremder-titel _cr_anchor; do cr_make_session "$s" >/dev/null; done
   $CR_TMUX select-pane -t mit-titel -T '✳ Umbau: Menü & (Liste)'
   $CR_TMUX select-pane -t ohne-titel -T '✳ Claude Code'
   $CR_TMUX select-pane -t fremder-titel -T 'mein-rechner.local'
-  export CR_ABTOP=false
+  export CR_AGENTS=false
   run --separate-stderr claude-remote --list
   [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 3 ]
@@ -86,25 +73,25 @@ JSON
   [[ "$output" == *") Umbau: Menü & (Liste) (mit-titel)"* ]]
 }
 
-@test "without abtop the newest session stands on top, as abtop lists them" {
+@test "without a report the newest session stands on top, as with one" {
   for s in b-alt a-mittel c-neu; do
     cr_make_session "$s" >/dev/null
     sleep 1.1 # tmux knows the creation to the second
   done
-  CR_ABTOP=false run --separate-stderr claude-remote --list
+  CR_AGENTS=false run --separate-stderr claude-remote --list
   [ "$(cut -f1 <<<"$output" | tr '\n' ' ')" = 'c-neu a-mittel b-alt ' ]
 }
 
-@test "without abtop --attach finds a session by its title, too" {
+@test "without a report --attach finds a session by its title, too" {
   one_session
   cr_make_session andere >/dev/null
   $CR_TMUX select-pane -t andere -T '✳ ABC-124'
-  export CR_ABTOP=false
+  export CR_AGENTS=false
   run claude-remote --attach ABC-123 </dev/null
   [ "$status" -eq 0 ]
   [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
   [[ "$output" == *"nur Titel und Namen aus tmux durchsucht"* ]]
-  # Part of a title is no attach, but the menu on the candidates, as with abtop. The title as
+  # Part of a title is no attach, but the menu on the candidates, as with a report. The title as
   # the list shows it, with the tmux name behind it, is not a title.
   rm "$ATTACH_LOG"
   run claude-remote --attach abc-12 <<<q
@@ -112,38 +99,22 @@ JSON
   [[ "$output" == *"ABC-123"*"ABC-124"* || "$output" == *"ABC-124"*"ABC-123"* ]]
 }
 
-@test "--list stays empty when abtop sees no session and no pane runs claude" {
-  $CR_TMUX new-session -d -s shell -- sh
-  printf '{ "sessions": [] }' >"$BATS_TEST_TMPDIR/none.json"
-  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/none.json"
-  run claude-remote --list
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-}
-
-@test "--list falls back to tmux session names when abtop fails" {
+@test "--list falls back to tmux session names when the report fails" {
   cr_make_session standalone >/dev/null
-  unset ABTOP_FIXTURE   # abtop stub now exits 1
   run claude-remote-pick --list
   [ "$status" -eq 0 ]
   [[ "$output" == *"standalone"* ]]
-  [[ "$output" == *"(abtop nicht verfügbar"* ]]
+  [[ "$output" == *"(claude agents nicht verfügbar"* ]]
 }
 
 @test "--list lists the live session on stdout and the outside one in the footnote" {
   pid="$(cr_make_session live)"
-  fixture="$(mktemp)"
-  cat > "$fixture" <<JSON
-{ "sessions": [
-  { "agent_cli":"claude","pid":${pid},"project_name":"liveproj","status":"Idle","model":"opus","context_percent":5,"current_task":"alive" },
-  { "agent_cli":"claude","pid":999999,"project_name":"ghostproj","status":"Idle","model":"opus","context_percent":3,"current_task":"gone" }
-] }
-JSON
-  export ABTOP_FIXTURE="$fixture"
+  a_claude "$pid" liveproj
+  a_claude 999999 ghostproj
   echo running >"$FAKE_PS_DIR/999999.lstart"
   run --separate-stderr claude-remote-pick --list
   [ "$status" -eq 0 ]
-  # the display shows abtop's live project, not the frozen tmux session name…
+  # the display shows the live project, not the frozen tmux session name…
   [[ "$output" == *"liveproj #"* ]]
   # …while the attach key (column 1) stays the tmux session name
   [[ "$output" == "live"$'\t'* ]]
@@ -156,14 +127,8 @@ JSON
 # A live session and one outside claude-remote, so --list has a footnote to print.
 live_and_ghost_fixture() {
   echo running >"$FAKE_PS_DIR/999999.lstart"
-  fixture="$BATS_TEST_TMPDIR/abtop.json"
-  cat > "$fixture" <<JSON
-{ "sessions": [
-  { "agent_cli":"claude","pid":$1,"project_name":"liveproj","status":"Idle","model":"opus","context_percent":5,"current_task":"alive" },
-  { "agent_cli":"claude","pid":999999,"project_name":"ghostproj","status":"Idle","model":"opus","context_percent":3,"current_task":"gone" }
-] }
-JSON
-  export ABTOP_FIXTURE="$fixture"
+  a_claude "$1" liveproj
+  a_claude 999999 ghostproj
 }
 
 @test "claude-remote --list: sessions on stdout, the footnote alone on stderr, none started" {
@@ -183,22 +148,20 @@ JSON
   [ "$($CR_TMUX list-sessions -F '#{session_name}')" = "live" ]
 }
 
-@test "claude-remote --list without abtop lists the tmux sessions and notes it on stderr" {
+@test "claude-remote --list without a report lists the tmux sessions and notes it on stderr" {
   cr_make_session live >/dev/null
-  unset ABTOP_FIXTURE # abtop stub now exits 1
   run --separate-stderr env -u TMUX claude-remote --list
   [ "$status" -eq 0 ]
   [ "$output" = "live"$'\t'"live" ]
-  [[ "$stderr" == *"abtop nicht verfügbar"* ]]
+  [[ "$stderr" == *"claude agents nicht verfügbar"* ]]
 }
 
 @test "claude-remote --list without a server lists nothing, exits 0 and births none" {
   # The failing tmux query inside the fallback must not become the exit status.
-  unset ABTOP_FIXTURE
   run --separate-stderr env -u TMUX claude-remote --list
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  [[ "$stderr" == *"abtop nicht verfügbar"* ]]
+  [[ "$stderr" == *"claude agents nicht verfügbar"* ]]
   run $CR_TMUX has-session
   [ "$status" -ne 0 ]
 }

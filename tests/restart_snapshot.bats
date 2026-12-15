@@ -132,8 +132,8 @@ mk() {
 # pane_title.bats.
 PFX=$'\xe2\x9c\xb3 '
 
-# transcript <session_id> <custom-title>: a transcript under the -tmp project dir.
-transcript() {
+# titled_transcript <session_id> <custom-title>: a transcript under the -tmp project dir.
+titled_transcript() {
   mkdir -p "$CR_PROJECTS_DIR/-tmp"
   printf '{"type":"custom-title","customTitle":"%s","sessionId":"%s"}\n' "$2" "$1" \
     >"$CR_PROJECTS_DIR/-tmp/$1.jsonl"
@@ -143,7 +143,7 @@ transcript() {
   mk proj-1 /tmp "" S1
   mk bare-2 /tmp "" S2
   $CR_TMUX select-pane -t proj-1 -T "${PFX}pane_name"
-  transcript S1 transcript_name
+  titled_transcript S1 transcript_name
   run cr_restart_snapshot
   [ "$status" -eq 0 ]
   [ "$(awk -F'\t' '$1 == "proj-1" { print NF "|" $10 }' <<<"$output")" = "10|pane_name" ]
@@ -153,11 +153,11 @@ transcript() {
 
 @test "without a pane title the title comes from the transcript of the row's own id" {
   # The placeholder is declined; a newer transcript of another session in the same
-  # directory (what abtop's guess would pick) must not lend its name.
+  # directory must not lend its name.
   mk proj-1 /tmp "" S1
   $CR_TMUX select-pane -t proj-1 -T "${PFX}Claude Code"
-  transcript S1 own_name
-  transcript S9 foreign_name
+  titled_transcript S1 own_name
+  titled_transcript S9 foreign_name
   touch -t 202001010000 "$CR_PROJECTS_DIR/-tmp/S1.jsonl"
   run cr_restart_snapshot
   [ "$(cut -f4,10 <<<"$output")" = $'ok\town_name' ]
@@ -167,14 +167,14 @@ transcript() {
   # Its id names the session of the process that wrote the file, not this pane's.
   pid=$(mk proj-1 /tmp "" S1)
   printf 'Thu Jan  1 00:00:00 2026\n' >"$FAKE_PS_DIR/$pid.lstart"
-  transcript S1 foreign_name
+  titled_transcript S1 foreign_name
   run cr_restart_snapshot
   [ "$(awk -F'\t' '{ print NF "|" $4 "|" $10 }' <<<"$output")" = "10|skip|" ]
 }
 
 @test "a skip row with its own session id still gets the transcript title" {
   mk deny-1 /tmp "--brief --tools Read" S1
-  transcript S1 restricted_name
+  titled_transcript S1 restricted_name
   run cr_restart_snapshot
   [ "$(cut -f4,10 <<<"$output")" = $'skip\trestricted_name' ]
 }

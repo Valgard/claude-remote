@@ -39,22 +39,6 @@ no_temp_file() {
   [ -z "$(find "${CR_SAVE_FILE%/*}" -name '.sessions.*')" ]
 }
 
-# abtop_fixture <pid>…: an abtop report listing each pid as a claude session. A pid no
-# pane carries stands for a claude running outside claude-remote — given a
-# $FAKE_PS_DIR/<pid>.lstart, without which it counts as ended and is not listed.
-abtop_fixture() {
-  local fx="${BATS_TEST_TMPDIR}/abtop.json" sep="" pid
-  {
-    printf '{ "sessions": ['
-    for pid in "$@"; do
-      printf '%s{ "agent_cli":"claude","pid":%s,"project_name":"Projects","status":"Waiting","model":"opus","context_percent":5,"current_task":"waiting" }' "$sep" "$pid"
-      sep=","
-    done
-    printf '] }\n'
-  } >"$fx"
-  export ABTOP_FIXTURE="$fx"
-}
-
 # --- saving -------------------------------------------------------------------
 
 @test "save writes the sessions to the save file and stops nothing" {
@@ -195,11 +179,11 @@ abtop_fixture() {
 
 @test "a save names the Claude sessions running outside claude-remote" {
   # A claude in a plain terminal tab is not in the save; "1 von 1" alone would read
-  # complete. abtop reports it, no pane carries its pid.
+  # complete. Claude reports it, no pane carries its pid.
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
   pid=$(cr_make_session proj-1)
   restorable "$pid" S1
-  abtop_fixture "$pid" 999991 999992
+  claudes "$pid" 999991 999992
   echo running | tee "$FAKE_PS_DIR/999991.lstart" >"$FAKE_PS_DIR/999992.lstart"
   printf '{"entrypoint":"sdk-py"}' >"$CR_SESSIONS_DIR/999991.json"
   run cr_save_sessions
@@ -209,20 +193,19 @@ abtop_fixture() {
   grep -qE '^  . Projects #999992 .* —$' <<<"$output"
 }
 
-@test "a save says when abtop was too slow to name the sessions outside claude-remote" {
+@test "a save says when it could not look for sessions outside claude-remote" {
   # Without a word "1 von 1" reads as complete, right before a restart of the Mac.
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
   restorable "$(cr_make_session proj-1)" S1
-  export CR_ABTOP="$(stub abtop-slow 'exec sleep 60')" CR_ABTOP_TIMEOUT=1
-  run env -u TMUX claude-remote --save
+  run env -u TMUX claude-remote --save # no a_claude: the report fails
   [ "$status" -eq 0 ]
-  [[ "$output" == *"abtop braucht länger als 1 s"*"ohne claude-remote nicht geprüft"* ]]
+  [[ "$output" == *"claude agents nicht verfügbar — Sessions ohne claude-remote nicht geprüft"* ]]
   [ -s "$CR_SAVE_FILE" ]
 }
 
 @test "a refused save lists the sessions outside claude-remote too" {
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
-  abtop_fixture 999991
+  claudes 999991
   echo running >"$FAKE_PS_DIR/999991.lstart"
   run cr_save_sessions
   [ "$status" -eq 1 ]
@@ -230,18 +213,17 @@ abtop_fixture() {
   grep -qF 'Projects #999991' <<<"$output"
 }
 
-@test "the save note without abtop does not end a caller under set -e" {
-  unset ABTOP_FIXTURE # the abtop stub now exits 1
+@test "the save note without a report does not end a caller under set -e" {
   run bash -c 'set -euo pipefail; source "$1"; _cr_save_outside_note; echo weiter' _ "$REPO_ROOT/lib/claude-remote-lib.sh"
   [ "$status" -eq 0 ]
-  [ "$output" = weiter ]
+  [ "${lines[1]}" = weiter ]
 }
 
 @test "a save with every Claude session under claude-remote adds no such note" {
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
   pid=$(cr_make_session proj-1)
   restorable "$pid" S1
-  abtop_fixture "$pid"
+  claudes "$pid"
   run cr_save_sessions
   [ "$status" -eq 0 ]
   [[ "$output" != *"Ohne claude-remote"* ]]

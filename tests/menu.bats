@@ -93,7 +93,7 @@ menus_drawn() { grep -c 'Claude-Sessions:' <<<"$output"; }
 }
 
 @test "the question before a session is ended names it as the list does" {
-  # The list with abtop's details shows the title, not the tmux name.
+  # The menu shows the title alone, not the tmux name.
   source "$REPO_ROOT/lib/claude-remote-lib.sh"
   one_session
   cr_make_session ohne-titel >/dev/null
@@ -129,6 +129,9 @@ need_sandbox() {
   run no_files /bin/bash "$REPO_ROOT/bin/claude-remote-pick" <<<$'1\nq'
   [ "$status" -eq 0 ]
   [ "$(grep -c 'ABC-123' <<<"$output")" -eq 2 ]
+  # With its details, not from the plain list, which would name it as well.
+  [[ "$output" == *"5%"*"opus"* ]]
+  [[ "$output" != *"nicht verfügbar"* ]]
   [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
   [[ "$output" != *"temp"* ]]
 }
@@ -136,9 +139,7 @@ need_sandbox() {
 @test "menu: with no file to be created an undecided --attach still narrows the list" {
   need_sandbox
   one_session
-  jq --argjson pid "$(cr_make_session andere-2)" '.sessions += [.sessions[0] | .pid = $pid | .project_name = "andere"]' \
-    "$ABTOP_FIXTURE" >"$BATS_TEST_TMPDIR/two.json"
-  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/two.json"
+  a_claude "$(cr_make_session andere-2)" andere
   run no_files /bin/bash "$REPO_ROOT/bin/claude-remote" --attach abc <<<$'r\nq'
   [ "$status" -eq 0 ]
   [ "$(grep -c 'ABC-123' <<<"$output")" -eq 2 ]
@@ -192,37 +193,24 @@ exec '$real_awk' \"\$@\"" >/dev/null
   done
 }
 
-@test "cr_read_menu_at_once speaks of details to come, cr_read_menu does not" {
-  source "$REPO_ROOT/lib/claude-remote-lib.sh"
-  one_session
-  export CR_ABTOP="$(stub abtop-asked "echo x >'$BATS_TEST_TMPDIR/asked'; exit 1")"
-  cr_read_menu_at_once
-  [ "$CR_MENU" = "Projects-1	ABC-123 (Projects-1)" ]
-  [ -n "$CR_PENDING" ]
-  [ ! -e "$BATS_TEST_TMPDIR/asked" ]
-  cr_read_menu
-  [ -z "$CR_PENDING" ]
-  [ -e "$BATS_TEST_TMPDIR/asked" ]
-}
-
 @test "menu: a flood of errors swallows no entry" {
   # Written while the entries are, a full buffer ended in the middle of a line, and the next
   # entry was glued to it.
   source "$REPO_ROOT/lib/claude-remote-lib.sh"
   cr_session_rows() {
     for i in $(seq 1 400); do echo "err $i ........................................................" >&2; done
-    for i in $(seq 1 400); do printf 'S\ts-%s\t%s\tp\tWaiting\t5\topus\tt\tsid\tTitel %s\n' "$i" "$i" "$i"; done
+    for i in $(seq 1 400); do printf 'S\ts-%s\t%s\tp\twaiting\t5\topus\tt\tsid\tTitel %s\n' "$i" "$i" "$i"; done
   }
   cr_read_menu
   [ "$(grep -c '^s-[0-9]*	' <<<"$CR_MENU")" -eq 400 ]
   [ "$(grep -c '^err [0-9]* [.]*$' <<<"$CR_FOOTNOTE")" -eq 400 ]
 }
 
-@test "menu: what jq says about an unusable abtop report stands in the footnote" {
+@test "menu: what jq says about an unusable report stands in the footnote" {
   one_session
-  export CR_ABTOP="$(stub abtop-odd 'echo "{}"')"
+  export CR_AGENTS="$(stub agents-odd 'echo "{}"')"
   run claude-remote-pick <<<q
-  [[ "$output" == *"Claude-Sessions:"*"abtop nicht verfügbar"* ]]
+  [[ "$output" == *"Claude-Sessions:"*"claude agents nicht verfügbar"* ]]
   [[ "$output" == *"Claude-Sessions:"*"jq: error"* ]]
 }
 
@@ -231,8 +219,7 @@ exec '$real_awk' \"\$@\"" >/dev/null
 @test "menu: the sessions outside claude-remote stand below the entries" {
   one_session
   printf '%s\n' 'Tue Dec 15 08:00:00 2026' >"$FAKE_PS_DIR/999999.lstart"
-  jq '.sessions += [.sessions[0] | .pid = 999999 | .project_name = "draussen"]' "$ABTOP_FIXTURE" >"$BATS_TEST_TMPDIR/two.json"
-  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/two.json"
+  a_claude 999999 draussen
   run claude-remote-pick <<<q
   [ "$status" -eq 0 ]
   [[ "$output" == *"ABC-123"*"Ohne claude-remote (nicht attachbar):"*"draussen"*"neue Session"* ]]
@@ -381,12 +368,12 @@ warning() {
   [ "$(grep -c 'Anchor fehlt' <<<"$output")" -eq 1 ]
 }
 
-@test "menu: the warning is as fresh as the list, not older than abtop's slow answer" {
+@test "menu: the warning is as fresh as the list, not older than the report" {
   one_session
   agent_installed
-  CR_ABTOP="$(stub abtop-late "tmux -f /dev/null -L '$CR_SOCKET' new-session -d -s _cr_anchor 2>/dev/null
-exec '$CR_ABTOP' \"\$@\"")"
-  export CR_ABTOP
+  CR_AGENTS="$(stub agents-late "tmux -f /dev/null -L '$CR_SOCKET' new-session -d -s _cr_anchor 2>/dev/null
+exec '$CR_AGENTS'")"
+  export CR_AGENTS
   run claude-remote-pick <<<q
   [[ "$output" == *"ABC-123"* ]]
   [[ "$output" != *"Anchor"* ]]

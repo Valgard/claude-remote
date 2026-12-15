@@ -28,7 +28,7 @@ make_titled_transcript() {
 
 # One joined S row: S <session> <pid> <project> <status> <ctx> <model> <task> <session_id>
 s_row() {
-  printf 'S\t%s\t%s\talpha\tWaiting\t42\tclaude-opus-5\twaiting\t%s\n' "$1" "$2" "$3"
+  printf 'S\t%s\t%s\talpha\twaiting\t42\tclaude-opus-5\twaiting\t%s\n' "$1" "$2" "$3"
 }
 
 # Drive cr_resolve_titles over caller-supplied rows (one row per argument). With a
@@ -134,7 +134,7 @@ title_of() { printf '%s' "${1##*$'\t'}"; }
 @test "cr_pane_titles reaches panes across session boundaries" {
   # Pins the `-a` in list-panes. Without it tmux reports only the *current*
   # session's panes, every other session loses its pane title, and the picker
-  # falls wordlessly back into the reported bug — with a one-session test green.
+  # searches its transcript on each redraw — with a one-session test green.
   source "$LIB"
   pid1="$(cr_make_session alpha-1)"
   pid2="$(cr_make_session beta-2)"
@@ -220,8 +220,7 @@ title_of() { printf '%s' "${1##*$'\t'}"; }
 
 @test "cr_resolve_titles warns when it was handed a map file it cannot use" {
   # A mistyped path is a programming error, not "skip tier 1". Without a word on
-  # stderr the fix is simply inactive, and its only symptom is the original bug
-  # returning — in a version that was announced as fixing it.
+  # stderr tier 1 would be gone, and only the slower menu would tell.
   source "$LIB"
   make_titled_transcript "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-1.jsonl" "aus-transkript"
   run bash -c "source '$LIB'; printf 'S\tal\t4242\tp\tW\t1\tm\tt\tsid-1\n' | cr_resolve_titles '${BATS_TEST_TMPDIR}/gibt-es-nicht' 2>&1 >/dev/null"
@@ -250,7 +249,7 @@ title_of() { printf '%s' "${1##*$'\t'}"; }
 
 @test "cr_resolve_titles stays silent when no map was asked for" {
   # The no-argument form is a supported contract (the pre-2026-09 behaviour), not
-  # an error — warning here would cry wolf on every abtop-less fallback.
+  # an error, so there is nothing to warn about.
   source "$LIB"
   make_titled_transcript "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-1.jsonl" "aus-transkript"
   run bash -c "source '$LIB'; printf 'S\tal\t4242\tp\tW\t1\tm\tt\tsid-1\n' | cr_resolve_titles 2>&1 >/dev/null"
@@ -286,24 +285,17 @@ title_of() { printf '%s' "${1##*$'\t'}"; }
   [ "$(title_of "$output")" = "aus-transkript" ]
 }
 
-@test "the picker shows the pane's own title when abtop points at a foreign session" {
-  # The reported bug: a second Claude session ran in the same project directory
-  # (one cross-session message is enough), wrote the more recent transcript, and
-  # abtop handed its session_id to this pid. The transcript lookup then resolves
-  # a *different* session's name. The pane title cannot be wrong that way.
+@test "the picker shows the pane's own title rather than the transcript's" {
+  # It is there within seconds of a /rename and costs no search for the transcript. With the
+  # session id guessed, as it was before claude reported it, it also kept a foreign name out.
   source "$LIB"
   pid="$(cr_make_session proj-x)"
   # shellcheck disable=SC2086
   $CR_TMUX select-pane -t proj-x -T "${PFX}eigene_session"
   make_titled_transcript "${CR_PROJECTS_DIR}/-Users-x-alpha/fremd.jsonl" "fremde_session"
-  # Guard: the foreign transcript must really be resolvable, or this stops being a
-  # reproduction of the bug and quietly degrades into "a pane title is displayed".
+  # Guard: the transcript must really have a title, or "rather than" is unproven.
   [ "$(cr_session_title "$(cr_session_file fremd)")" = "fremde_session" ]
-  fixture="$(mktemp)"
-  cat >"$fixture" <<JSON
-{ "sessions": [ { "agent_cli":"claude","pid":${pid},"project_name":"proj","status":"Idle","model":"opus","context_percent":35,"current_task":"waiting","session_id":"fremd" } ] }
-JSON
-  export ABTOP_FIXTURE="$fixture"
+  a_claude "$pid" proj idle fremd
 
   run cr_menu_lines
   [ "$status" -eq 0 ]
@@ -317,11 +309,7 @@ JSON
   # shellcheck disable=SC2086
   $CR_TMUX select-pane -t alpha-y -T "${PFX}${CR_TITLE_PLACEHOLDER}"
   make_titled_transcript "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-2.jsonl" "aus-transkript"
-  fixture="$(mktemp)"
-  cat >"$fixture" <<JSON
-{ "sessions": [ { "agent_cli":"claude","pid":${pid},"project_name":"alpha","status":"Idle","model":"opus","context_percent":5,"current_task":"waiting","session_id":"sid-2" } ] }
-JSON
-  export ABTOP_FIXTURE="$fixture"
+  a_claude "$pid" alpha idle sid-2
 
   run cr_menu_lines
   [ "$status" -eq 0 ]
@@ -336,11 +324,7 @@ JSON
   # shellcheck disable=SC2086
   $CR_TMUX select-pane -t alpha-z -T "${PFX}${CR_TITLE_PLACEHOLDER}"
   make_titled_transcript "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-3.jsonl" "Claude Code"
-  fixture="$(mktemp)"
-  cat >"$fixture" <<JSON
-{ "sessions": [ { "agent_cli":"claude","pid":${pid},"project_name":"alpha","status":"Idle","model":"opus","context_percent":5,"current_task":"waiting","session_id":"sid-3" } ] }
-JSON
-  export ABTOP_FIXTURE="$fixture"
+  a_claude "$pid" alpha idle sid-3
 
   run cr_menu_lines
   [[ "$output" == *"Claude Code"* ]]

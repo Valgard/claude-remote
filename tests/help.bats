@@ -4,9 +4,9 @@ load helpers
 setup() { cr_setup; }
 teardown() { cr_teardown; }
 
-@test "claude-remote-pick --help and -h print the usage on stdout and never query abtop" {
+@test "claude-remote-pick --help and -h print the usage on stdout and never ask for the sessions" {
   # A help that falls through into the menu (or comes after its query) leaves the mark.
-  cr_abtop_spy
+  cr_agents_spy
   for flag in --help -h; do
     # </dev/null: a fall-through into the numbered menu reads EOF and quits, not hangs.
     run --separate-stderr claude-remote-pick "$flag" </dev/null
@@ -14,7 +14,7 @@ teardown() { cr_teardown; }
     # stdout, so `--help | less` pages it.
     [[ "$output" == "Usage: claude-remote "* ]]
     [ -z "$stderr" ]
-    [ ! -e "$ABTOP_SPY_MARK" ]
+    [ ! -e "$AGENTS_SPY_MARK" ]
   done
 }
 

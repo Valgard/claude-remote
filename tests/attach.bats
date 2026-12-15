@@ -13,7 +13,7 @@ PFX=$'\xe2\x9c\xb3 '
 
 # One resolved S row: S <session> <pid> <project> <status> <ctx> <model> <task> <sid> <title>
 resolved_row() {
-  printf 'S\t%s\t%s\t%s\tWaiting\t5\topus\ttask\tsid\t%s\n' "$1" "$2" "$3" "$4"
+  printf 'S\t%s\t%s\t%s\twaiting\t5\topus\ttask\tsid\t%s\n' "$1" "$2" "$3" "$4"
 }
 
 @test "cr_session_names names a session by its resolved title" {
@@ -214,25 +214,9 @@ titled_session() {
   printf '%s\n' "$pid"
 }
 
-# abtop_fixture <pid>…: an abtop report listing each pid as a waiting claude session. A
-# pid no pane carries stands for a claude running outside claude-remote — given a
-# $FAKE_PS_DIR/<pid>.lstart, without which it counts as ended and is not listed.
-abtop_fixture() {
-  local f="${BATS_TEST_TMPDIR}/abtop.json" sep="" pid
-  {
-    printf '{ "sessions": ['
-    for pid in "$@"; do
-      printf '%s{ "agent_cli":"claude","pid":%s,"project_name":"Projects","status":"Waiting","model":"opus","context_percent":5,"current_task":"waiting" }' "$sep" "$pid"
-      sep=","
-    done
-    printf '] }\n'
-  } >"$f"
-  export ABTOP_FIXTURE="$f"
-}
-
 two_sessions() {
   attach_spy
-  abtop_fixture "$(titled_session Projects-1 ABC-123)" "$(titled_session Projects-2 ipad_drawing)"
+  claudes "$(titled_session Projects-1 ABC-123)" "$(titled_session Projects-2 ipad_drawing)"
 }
 
 @test "--attach without a name says what is missing" {
@@ -312,7 +296,7 @@ two_sessions() {
 @test "--attach lists the sessions running outside claude-remote when it finds none" {
   # The --resume hint would start a second process on such a session's conversation.
   attach_spy
-  abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
+  claudes "$(titled_session Projects-1 ABC-123)" 999999
   echo running >"$FAKE_PS_DIR/999999.lstart"
   run claude-remote-pick --attach outside </dev/null
   [ "$status" -eq 1 ]
@@ -330,7 +314,7 @@ lookup() {
 
 @test "--attach lists no outside session when it finds an attachable one" {
   source "$LIB"
-  abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
+  claudes "$(titled_session Projects-1 ABC-123)" 999999
   echo running >"$FAKE_PS_DIR/999999.lstart"
   run --separate-stderr lookup ABC-123
   [ "$output" = $'exact\tProjects-1' ]
@@ -344,7 +328,7 @@ lookup() {
   # Not "Keine attachbare Session" below a list that shows it, and above all no --resume
   # command, which would start a second process on its conversation.
   attach_spy
-  abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
+  claudes "$(titled_session Projects-1 ABC-123)" 999999
   echo running >"$FAKE_PS_DIR/999999.lstart"
   printf '{"name":"API-Umbau","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/999999.json"
   run claude-remote-pick --attach API-Umbau </dev/null
@@ -365,10 +349,10 @@ lookup() {
   # An untitled SDK job is shown by its project. That says nothing about an ended session
   # the user named the same, so the way to continue that one must stay.
   attach_spy
-  abtop_fixture "$(titled_session Projects-1 ABC-123)" 999999
+  claudes "$(titled_session Projects-1 ABC-123)" 999999
   echo running >"$FAKE_PS_DIR/999999.lstart"
   printf '{"entrypoint":"sdk-py"}' >"$CR_SESSIONS_DIR/999999.json"
-  sed -i.bak 's/"project_name":"Projects"/"project_name":"warenkorb"/g' "$ABTOP_FIXTURE"
+  sed -i.bak 's#/x/Projects#/x/warenkorb#g' "$AGENTS_FIXTURE"
   run claude-remote-pick --attach warenkorb </dev/null
   [ "$status" -eq 1 ]
   [[ "$output" == *"warenkorb #999999"* ]]
@@ -380,7 +364,7 @@ lookup() {
   source "$LIB"
   one="$(titled_session Projects-1 ABC-123)"
   two="$(titled_session Projects-2 ABC-1234)"
-  abtop_fixture "$one" "$two" 999999
+  claudes "$one" "$two" 999999
   echo running >"$FAKE_PS_DIR/999999.lstart"
   printf '{"name":"ABC-123","entrypoint":"cli"}' >"$CR_SESSIONS_DIR/999999.json"
   [ "$(lookup ABC-123)" = $'exact\tProjects-1' ]
@@ -391,16 +375,16 @@ lookup() {
 
 @test "cr_outside_titled compares a title as text, not as a number" {
   source "$LIB"
-  outside() { printf 'N\t\t41\tproj\tIdle\t1\topus\tt\tsid\t%s\tSDK\n' "$1"; }
+  outside() { printf 'N\t\t41\tproj\tidle\t1\topus\tt\tsid\t%s\tSDK\n' "$1"; }
   outside 1000 | cr_outside_titled 1000
   run cr_outside_titled 1e3 < <(outside 1000)
   [ "$status" -ne 0 ]
 }
 
-@test "--attach never attaches the keychain anchor while abtop runs" {
+@test "--attach never attaches the keychain anchor" {
   attach_spy
   cr_make_session _cr_anchor >/dev/null
-  abtop_fixture "$(titled_session Projects-1 ABC-123)"
+  claudes "$(titled_session Projects-1 ABC-123)"
   run claude-remote-pick --attach _cr_anchor </dev/null
   [ "$status" -eq 1 ]
   [ ! -e "$ATTACH_LOG" ]
@@ -427,19 +411,19 @@ menu_count() { printf '%s\n' "$output" | command grep -c -- "$1" || true; }
   [ "$(menu_count ipad_drawing)" -eq 1 ]
 }
 
-@test "--attach: the first menu shows what the lookup saw, without asking abtop again" {
-  # abtop takes seconds. One that sees ABC-123 first and only ipad_drawing from then on.
+@test "--attach: the first menu shows what the lookup saw, without asking again" {
+  # A report that has ABC-123 first and only ipad_drawing from then on.
   attach_spy
   local sb ipad
   sb="$(titled_session Projects-1 ABC-123)"
   ipad="$(titled_session Projects-2 ipad_drawing)"
-  abtop_fixture "$sb" "$ipad"
-  cp "$ABTOP_FIXTURE" "${BATS_TEST_TMPDIR}/before.json"
-  abtop_fixture "$ipad"
-  CR_ABTOP="$(stub abtop-seq "echo x >>'${BATS_TEST_TMPDIR}/calls'
+  claudes "$sb" "$ipad"
+  cp "$AGENTS_FIXTURE" "${BATS_TEST_TMPDIR}/before.json"
+  claudes "$ipad"
+  CR_AGENTS="$(stub agents-seq "echo x >>'${BATS_TEST_TMPDIR}/calls'
 [ \"\$(wc -l <'${BATS_TEST_TMPDIR}/calls')\" -eq 1 ] && exec cat '${BATS_TEST_TMPDIR}/before.json'
-exec cat '$ABTOP_FIXTURE'")"
-  export CR_ABTOP
+exec cat '$AGENTS_FIXTURE'")"
+  export CR_AGENTS
   run claude-remote-pick --attach ABC <<<q
   [ "$status" -eq 0 ]
   [ "$(menu_count ABC-123)" -eq 1 ]
@@ -474,22 +458,21 @@ exec cat '$ABTOP_FIXTURE'")"
   [ ! -e "$ATTACH_LOG" ]
 }
 
-@test "--attach without abtop still finds the exact tmux name" {
+@test "--attach without a report still finds the exact tmux name" {
   attach_spy
   cr_make_session proj-1 >/dev/null
-  unset ABTOP_FIXTURE # the abtop stub now fails
+  # no a_claude: the report fails
   run claude-remote-pick --attach proj-1 </dev/null
   [ "$status" -eq 0 ]
   [ "$(cat "$ATTACH_LOG")" = "attach -t =proj-1" ]
-  [[ "$output" == *"abtop nicht verfügbar"* ]]
+  [[ "$output" == *"claude agents nicht verfügbar"* ]]
 }
 
-@test "--attach without abtop opens the picker rather than reporting no session" {
+@test "--attach without a report opens the picker rather than reporting no session" {
   # The name may well belong to a running session that list cannot name, e.g. the project
   # of an untitled one.
   attach_spy
   cr_make_session proj-1 >/dev/null
-  unset ABTOP_FIXTURE
   run claude-remote-pick --attach ABC-123 <<<q
   [ "$status" -eq 0 ]
   [[ "$output" == *"Claude-Sessions:"* ]]
@@ -498,11 +481,11 @@ exec cat '$ABTOP_FIXTURE'")"
   [ ! -e "$ATTACH_LOG" ]
 }
 
-@test "--attach never attaches the keychain anchor" {
+@test "--attach never attaches the keychain anchor without a report either" {
+  # The fallback list is the one that would contain the anchor.
   attach_spy
   cr_make_session proj-1 >/dev/null
   cr_make_session _cr_anchor >/dev/null
-  unset ABTOP_FIXTURE # the fallback list is the one that would contain the anchor
   run claude-remote-pick --attach _cr_anchor <<<q
   [ "$status" -eq 0 ]
   [ ! -e "$ATTACH_LOG" ]

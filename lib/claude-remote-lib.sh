@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # claude-remote shared helpers. Sourced by bin/claude-remote (also under its second
 # name, claude-remote-pick), install.sh and the tests.
-# All tmux/abtop access goes through the CR_TMUX / CR_ABTOP env seams.
+# tmux and the report of the running sessions go through the CR_TMUX / CR_AGENTS env seams.
 
 : "${CR_TMUX:=tmux}"
-: "${CR_ABTOP:=abtop}"
+: "${CR_AGENTS:=claude agents --json}"
 : "${CR_SSH_PORT:=22}"
 : "${CR_ANCHOR:=_cr_anchor}"
 : "${CR_NEW_DIR:=~/Projects}"
@@ -50,29 +50,15 @@ _cr_seconds_seam() {
 # direnv's complaint on screen before claude's TUI covers it.
 _cr_seconds_seam CR_DIRENV_TIMEOUT 30
 _cr_seconds_seam CR_DIRENV_HOLD 15
-# How long the menu waits for abtop before it shows the plain tmux list (0: no limit).
-# Reading the transcripts of 17 sessions took it 3 to 13 s, depending on the load, and a
-# limit inside that range would cut off an abtop that is about to answer.
-_cr_seconds_seam CR_ABTOP_TIMEOUT 20
-# This file's directory, absolute, since the picker changes directories later on.
-case ${BASH_SOURCE[0]} in
-  /*) _CR_LIB_DIR=${BASH_SOURCE[0]%/*} ;;
-  */*) _CR_LIB_DIR=$PWD/${BASH_SOURCE[0]%/*} ;;
-  *) _CR_LIB_DIR=$PWD ;;
-esac
 # Claude Code writes its session title into the terminal title, prefixed with a
 # status glyph (U+2733 + space), and uses a fixed placeholder while no title is
 # set. Both are Claude Code's format, not ours — hence the seams: if either ever
-# changes, one env var restores the picker without a release. That matters more
-# than it looks: a dead prefix gate does NOT degrade to the project name, it
-# degrades to the transcript tier, i.e. straight back into the foreign-name bug
-# this tier exists to prevent (see cr_resolve_titles). Spelled as bytes: the
-# comparison is byte-wise, so it must not depend on this file's encoding
-# surviving an edit.
+# changes, one env var repairs it without a release. With a dead prefix gate every
+# title comes from the transcript instead, a search per session and redraw (see
+# cr_resolve_titles). Spelled as bytes: the comparison is byte-wise, so it must not
+# depend on this file's encoding surviving an edit.
 : "${CR_TITLE_PREFIX:=$'\xe2\x9c\xb3 '}"
 : "${CR_TITLE_PLACEHOLDER:=Claude Code}"
-
-# (functions added by later tasks)
 
 # cr_resolve_new_dir <input> -> "<kind>\t<dir>" on stdout.
 # Resolves the picker's "neue Session" directory prompt. Ergonomics: a bare name
@@ -575,8 +561,8 @@ cr_anchor_app_needs_build() {
 # server's namespace anyway, and must never disturb a server we didn't birth (e.g. the
 # user's existing sessions). This also makes the LaunchAgent safe to load at any time:
 # with sessions already up it does nothing, and takes effect at the next clean login.
-# The holding session is hidden from the picker and from --attach: abtop never reports
-# it, and the abtop-less list drops it (cr_plain_sessions).
+# The holding session is hidden from the picker and from --attach: it is no claude,
+# and the plain list drops it (cr_plain_sessions).
 cr_ensure_anchor() {
   # shellcheck disable=SC2086
   $CR_TMUX list-sessions >/dev/null 2>&1 && return 0
@@ -985,7 +971,7 @@ _cr_args_drop_restriction() {
 # empty when unknown or equal to start. title is for display only and comes from
 # exact sources alone: the pane's own title (cr_pane_title_clean), else the transcript
 # title of the row's session id, and only when that id is the pane process' own (not
-# when the session file belongs to another process); never abtop's guessed id. Tab and
+# when the session file belongs to another process). Tab and
 # newline in args become spaces (the restore splits on them anyway) and every control
 # character in title does, so neither can shift a column. Returns 1 when no server runs.
 cr_restart_snapshot() {
@@ -1656,18 +1642,16 @@ cr_save_sessions() (
   echo "Wiederherstellen: claude-remote --restore"
 )
 
-# _cr_save_outside_note: list the Claude sessions abtop sees running outside claude-remote
-# (a plain terminal tab, an SDK job, another tmux server). A save cannot include them, and
-# "17 von 17" alone would read as complete. Silent without abtop, which alone can see
-# them; `|| true` keeps that case from ending a caller under set -e and pipefail.
+# _cr_save_outside_note: list the Claude sessions running outside claude-remote (a plain
+# terminal tab, an SDK job, another tmux server), or say that nobody could tell. A save
+# cannot include them, and "17 von 17" alone would read as complete.
 _cr_save_outside_note() {
-  local rows rc=0
-  rows="$(cr_session_rows 2>/dev/null)" || rc=$?
-  case $rc in
-    0) printf '%s\n' "$rows" | cr_footnote "nicht gespeichert, nicht wiederherstellbar" ;;
-    1) ;;
-    *) echo "($(_cr_abtop_problem "$rc") — Sessions ohne claude-remote nicht geprüft)" ;;
-  esac
+  local rows
+  if rows="$(cr_session_rows)"; then
+    printf '%s\n' "$rows" | cr_footnote "nicht gespeichert, nicht wiederherstellbar"
+  else
+    echo "($CR_NO_REPORT — Sessions ohne claude-remote nicht geprüft)"
+  fi
   return 0
 }
 
@@ -1811,7 +1795,7 @@ cr_session_title() {
 # cr_session_file <session_id> -> path of that session's transcript ("" if not found).
 # Claude Code stores it as $CR_PROJECTS_DIR/<encoded-cwd>/<session-id>.jsonl. The
 # encoding itself is trivial (/ and . become -), but the cwd it encodes is the one the
-# session STARTED in, while abtop reports the live cwd — a session that moved into a
+# session STARTED in, while the report has the live cwd — a session that moved into a
 # worktree keeps its transcript under the parent repo's dir. So probe the project dirs
 # rather than derive a path: one stat per dir, against seconds for a recursive find
 # over the ~10^5 transcripts these directories accumulate.
@@ -1821,34 +1805,30 @@ cr_session_title() {
 # the glob happens to yield first — an alphabetically earlier `…-sage/` copy would
 # otherwise shadow the live `…-sagekit/` transcript and display a stale title.
 cr_session_file() {
-  local sid="$1" d f t newest="" newest_t=0
+  local sid="$1" d f newest=""
   [ -n "$sid" ] || return 0
   for d in "${CR_PROJECTS_DIR}"/*/; do
     f="${d}${sid}.jsonl"
     [ -f "$f" ] || continue
-    t="$(command stat -c %Y "$f" 2>/dev/null || command stat -f %m "$f" 2>/dev/null)" || continue
-    if [ -z "$newest" ] || [ "$t" -gt "$newest_t" ]; then
-      newest="$f"
-      newest_t="$t"
-    fi
+    if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest="$f"; fi
   done
   [ -n "$newest" ] && printf '%s\n' "$newest"
   return 0
 }
 
 # cr_outside_label <pid> -> "<name>\t<origin>" of a claude running outside claude-remote,
-# from its own session file ($CR_SESSIONS_DIR/<pid>.json, via cr_session_record). That
-# file is keyed by the pid, so unlike abtop's session_id it is no guess. <name> is the
-# session's title, empty when it has none. <origin> is Terminal for an interactive claude
+# from its own session file ($CR_SESSIONS_DIR/<pid>.json, via cr_session_record). Only that
+# file tells a title from a name Claude Code derived, and who started the process. <name> is
+# the session's title, empty when it has none. <origin> is Terminal for an interactive claude
 # (one typed into a shell, wherever that shell runs), SDK for one a program runs
 # (sdk-py, sdk-ts, sdk-cli = `claude -p`), any other entrypoint as Claude Code spells it
 # (e.g. claude-desktop), and "—" when no readable file says. A file whose recorded start
 # is not the process' own was left by an earlier process of that pid and says nothing; one
 # without a start (the SDK bundles Claude Code versions that record none) is believed.
-# Returns 1, printing nothing, when the process has ended: abtop takes a second or more to
-# answer, long enough for a short SDK job to end and take its session file along. ps is
-# asked only after the file is read, so a process ending in between is noticed too; and
-# `kill -0` has to agree, since a ps that fails would otherwise hide a running session.
+# Returns 1, printing nothing, when the process has ended: a short SDK job can do so
+# between the report and this, and take its session file along. ps is asked only after the
+# file is read, so a process ending in between is noticed too; and `kill -0` has to agree,
+# since a ps that fails would otherwise hide a running session.
 cr_outside_label() {
   local rec pstart name="" origin=""
   if rec="$(cr_session_record "$1")"; then
@@ -1875,19 +1855,16 @@ cr_outside_label() {
 # stdin = cr_join output; stdout = the same rows with each S row extended by a
 # trailing session-title column ("" when no tier answers). Each N row gets two columns,
 # name and origin, from cr_outside_label, or is dropped when its process has ended since
-# abtop looked. The tiers below are for S rows: an N row has no pane of ours, and its
-# process' own session file answers where abtop's session_id would be a guess.
+# the report. The tiers below are for S rows: an N row has no pane of ours.
 #   Tier 1: the pane's own title, looked up by pid in <pane-title-map-file> — the
 #     "<pane_pid>\t<raw title>" stream cr_pane_titles emits — and judged by
-#     cr_pane_title_clean. Keyed by the pane, so it cannot name a foreign session,
-#     and free. Omit the argument to skip the tier (the pre-2026-09 behaviour).
+#     cr_pane_title_clean. Free, and as fresh as the terminal. Omit the argument to skip the
+#     tier.
 #   Tier 2: the session's own transcript (cr_session_file + cr_session_title) — the
 #     user's /rename, else Claude Code's generated title. This is the only part of
 #     the display pipeline that searches the transcripts, which is why it sits behind
 #     tier 1 and after cr_join: only attachable sessions that the pane cannot answer
-#     for cost that search. It is keyed by abtop's session_id, which is a guess (see
-#     "Why the pane title comes first" in CLAUDE.md) — so this tier, not tier 1, is
-#     where a wrong name comes from.
+#     for cost that search.
 cr_resolve_titles() {
   local titlefile="${1:-}" map="" raw line pid sid title label
   # Tier 1's whole map is read once, not re-scanned per row, and is wrapped in
@@ -1910,8 +1887,8 @@ cr_resolve_titles() {
       [ -n "$raw" ] && map=$'\n'"$raw"$'\n'
     else
       # A path that was passed but cannot be used is a caller error, not the
-      # supported no-argument form. Silence here would leave the fix inactive with
-      # the original bug as its only symptom — in a version announced as fixing it.
+      # supported no-argument form. Silence here would lose tier 1 unnoticed: the names
+      # stay right, but every redraw searches every transcript.
       printf 'claude-remote: Pane-Titel nicht lesbar (%s) — Titel kommen aus den Transkripten\n' \
         "$titlefile" >&2
     fi
@@ -1922,13 +1899,13 @@ cr_resolve_titles() {
         cr_pane_title_for_row "$map" "$line"
         title="$CR_PANE_TITLE"
         # Tier 2, reached whenever the pane carries no usable title: the session's
-        # own transcript. Costs a filesystem probe per row, so it stays behind the
-        # tier that answers for free.
+        # own transcript. Costs a search through it, so it stays behind the tier that
+        # answers for free.
         if [ -z "$title" ]; then
-          # session_id is the row's last field (pinned by a test on cr_abtop_sessions),
+          # session_id is the row's last field (pinned by a test on cr_claude_sessions),
           # so strip the leading fields instead of forking cut per row. NOT `IFS=$'\t' read`:
           # tab is POSIX IFS whitespace, so bash collapses runs and drops empty fields — a
-          # session without a project_name would silently shift every later column.
+          # session without a project would silently shift every later column.
           sid="${line##*$'\t'}"
           title="$(cr_session_title "$(cr_session_file "$sid")")"
         fi
@@ -1944,105 +1921,140 @@ cr_resolve_titles() {
   done
 }
 
-# cr_abtop_sessions -> TSV rows for claude sessions:
-#   pid \t project_name \t status \t context_percent \t model \t current_task \t session_id
-# Returns 1 if abtop is missing or its output is unusable (what jq misses in valid JSON goes
-# to stderr), 3 if it took longer than CR_ABTOP_TIMEOUT; abtop is ended then.
-# The time limit must not depend on abtop's end, nor on the end of its output: a process
-# that waits inside the kernel reacts to no signal, not even KILL. So the rows come line by
-# line from a process of their own (_cr_abtop_rows), which is simply left behind, and the
-# last line, not the end of the input, says that all is there.
-cr_abtop_sessions() {
-  # One more, since SECONDS counts whole ones: the first may be all but over.
-  local line pid="" rc=1 left end=$((SECONDS + CR_ABTOP_TIMEOUT + 1))
-  while :; do
-    if [ "$CR_ABTOP_TIMEOUT" -eq 0 ]; then
-      IFS= read -r line || break
-    else
-      # bash 3.2 returns 1 for a timeout as for the end of the input: the clock tells.
-      left=$((end - SECONDS))
-      if [ "$left" -le 0 ] || ! IFS= read -r -t "$left" line; then
-        [ "$SECONDS" -lt "$end" ] || rc=3
-        break
-      fi
-    fi
-    case $line in
-      P$'\t'*) pid=${line#*$'\t'} ;;
-      R$'\t'*) printf '%s\n' "${line#*$'\t'}" ;;
-      E$'\t'*) printf '%s\n' "${line#*$'\t'}" >&2 ;;
-      ok)
-        rc=0
-        break
-        ;;
-    esac
-  done < <(_cr_abtop_rows)
-  if [ "$rc" -eq 3 ] && [ -n "$pid" ]; then kill -9 "$pid" 2>/dev/null; fi
-  return "$rc"
-}
-
-# _cr_abtop_rows: cr_abtop_sessions' other half, one tagged line each: P abtop's pid, empty
-# once it has ended and the pid may be somebody else's, R a row, E an error of jq, and
-# `ok` as the last line when the rows are complete. It may be left behind, so neither it
-# nor abtop may hold anything its caller waits for. That is more than stderr: bash hands a
-# subshell every descriptor it has open, e.g. the pipe of cr_read_menu's `2> >(…)` as 63,
-# so all of them are closed.
-_cr_abtop_rows() {
-  local fd
-  for fd in /dev/fd/*; do
-    fd=${fd##*/}
-    case $fd in
-      [012] | *[!0-9]*) ;;
-      *) eval "exec $fd>&-" ;;
-    esac
-  done 2>/dev/null
-  exec </dev/null 2>/dev/null
-  local json out filter='
-    .sessions[]
-    | select(.agent_cli == "claude")
-    | [ (.pid|tostring), (.project_name // ""), (.status // ""),
-        ((.context_percent // 0)|floor|tostring), (.model // ""),
-        (.current_task // ""), (.session_id // "") ]
-    | @tsv'
-  # Through sh, which says its pid and then becomes abtop. PATH: see abtop-path/lsof. Its
-  # `exec 4>&-` stands alone: redirected for the one command only, bash keeps a copy open.
-  # shellcheck disable=SC2016,SC2086 # $$ and $@ are that sh's; CR_ABTOP may hold arguments
-  { json="$(PATH="$_CR_LIB_DIR/abtop-path:$PATH" \
-    sh -c 'printf "P\t%s\n" "$$" >&4; exec 4>&-; exec "$@"' sh $CR_ABTOP --json)" || return 0; } 4>&1
-  printf 'P\t\n'
-  printf '%s' "$json" | jq -e . >/dev/null || return 0
-  if out="$(printf '%s' "$json" | jq -r "$filter")"; then
-    [ -z "$out" ] || printf '%s\n' "$out" | _cr_tag R
-    echo ok
-  else
-    printf '%s' "$json" | jq -r "$filter" 2>&1 >/dev/null | _cr_tag E
+# cr_claude_sessions -> one TSV row per running claude, whoever started it, the newest first:
+#   pid \t project \t status \t context_percent \t model \t task \t session_id
+# Pid, session id, directory, status (busy, waiting, idle) and what a waiting session waits
+# for come from `claude agents --json` (CR_AGENTS), the documented way to ask. It says
+# nothing of context and model, so those, and the tool a busy session is running, come from
+# the end of the session's transcript. What is unknown is empty: no status from the old
+# versions the Agent SDK bundles, no context before the first turn.
+# - Context is what the last turn sent, cached or not, in percent of the model's whole window
+#   (Claude Code's own status line counts against the auto-compact window); after a compaction
+#   it is what that left (postTokens). An error Claude Code notes as an answer (model
+#   "<synthetic>") is no turn, nor is a subagent's.
+# - The window is 1M but for the models that have that only as a [1m] variant or not at all;
+#   one of those that was sent more than 200k is such a variant. So the rule lists the old
+#   ones, and a new one needs no release. CLAUDE_CODE_DISABLE_1M_CONTEXT is not seen here.
+# - The tool is the latest of the last answer without a result, unless a prompt came after it.
+#   It is named with Claude's description of the call, else the file or the pattern, never
+#   with the command, which may hold a secret.
+# - The transcript format is nobody's promise. So each line is first reduced to the few values
+#   used here (`record`), and one that does not fit counts as unknown: past that point an
+#   unexpected type would end the jq, and with it the details of every other session.
+# Returns 1 when the report fails or is no list of sessions, with the reason on stderr: claude
+# is asked once more for it, as what it says besides an answer is none. It does not start in
+# a directory that is gone, hence the `cd /`. One jq takes all transcripts, each behind the
+# report's entry: a jq per session took longer than everything else.
+cr_claude_sessions() {
+  local json list sid entry
+  # shellcheck disable=SC2086 # CR_AGENTS is a command with its arguments
+  if ! json="$(cd / && $CR_AGENTS </dev/null 2>/dev/null)"; then
+    (cd / && $CR_AGENTS </dev/null 2>&1 >/dev/null) | grep -m 1 . >&2
+    return 1
   fi
+  # Two lines per session: its id, and its entry for the jq below. Only a background session
+  # has no pid, once its process has ended.
+  list="$(printf '%s' "$json" | jq -nr 'input
+    | if type != "array" then error("claude agents: not a list of sessions") else . end
+    | if any(.[]; (.pid | type) != "number" and (.pid != null or .kind != "background")) then error("claude agents: a session without a pid") else . end
+    | sort_by(-(.startedAt | numbers // 0)) | .[] | select(.pid)
+    | (.sessionId // "" | tostring | gsub("[[:cntrl:]]"; "")), ({cr_session: .} | tojson)')" || return 1
+  [ -n "$list" ] || return 0
+  printf '%s\n' "$list" |
+    while IFS= read -r sid && IFS= read -r entry; do
+      printf '%s\n' "$entry"
+      _cr_transcript_end "$(cr_session_file "$sid")"
+    done |
+    jq -Rrn '
+      def blocks($type): .content | arrays | .[] | objects | select(.type == $type);
+      def tool: .name + (.input | objects
+        | [.description, (.file_path | strings | split("/") | last), .pattern]
+        | map(strings) | first // empty | " " + .) // .name;
+      def record:
+        if .isSidechain == true then empty
+        elif .type == "system" then
+          select(.subtype == "compact_boundary")
+          | {is: "compaction", tokens: ((.compactMetadata.postTokens | numbers | select(. > 0)) // null)}
+        elif .type == "assistant" then
+          .message | select(.model != "<synthetic>") | {is: "turn", id, model: (.model | strings // ""),
+            tokens: (.usage | [.input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens]
+              | if all(type == "number") and add > 0 then add else null end),
+            tools: [blocks("tool_use") | select(.id | type == "string") | {id, text: tool}]}
+        elif .type == "user" then
+          [.message | blocks("tool_result") | .tool_use_id | strings] as $done
+          | {is: (if $done == [] then "prompt" else "results" end), $done}
+        else empty end;
+      def percent($model): # of the tokens
+        if . == null or ($model | test("claude") | not) then ""
+        elif . <= 200000 and ($model | test("claude-3|(haiku|sonnet)-4|opus-4(@|$|-([0-6]|20[0-9]{6})(-|@|$))")) then . / 2000 | round
+        else . / 10000 | round end;
+      def newest(is): first(.[] | select(.is | is)) // null;
+      def running_tool($turn): # of the records
+        if newest(. == "turn" or . == "prompt") != $turn then ""
+        else [.[] | .done // [] | .[]] as $done
+          | first(.[] | select(.is == "turn" and .id == $turn.id) | .tools | reverse | .[]
+              | select(.id | IN($done[]) | not) | .text) // ""
+        end;
+      def waits_for: {"permission prompt": "wartet auf Freigabe", "sandbox request": "wartet auf Freigabe",
+          "worker request": "wartet auf Freigabe", "input needed": "wartet auf Antwort",
+          "dialog open": "Dialog offen"}[.] // .;
+
+      # An answer or a compaction that cannot be read: the one before it must not stand in.
+      def unreadable: {assistant: "turn", system: "compaction"}[.type | strings] // empty
+        | {is: ., model: "", tokens: null, tools: []};
+
+      # -> {s: entry, l: [records, the newest first]} per session
+      reduce (inputs | fromjson? | objects) as $d ([];
+        if $d.cr_session then . + [{s: $d.cr_session, l: []}] else .[-1].l += [$d | try record catch ($d | unreadable)] end)
+      | .[] | .s as $s | .l as $l
+      | ($l | newest(. == "turn")) as $turn
+      | ($turn.model // "") as $model
+      | [ $s.pid,
+          ($s.cwd | strings // "" | split("/") | last),
+          $s.status,
+          ($l | newest(. == "turn" or . == "compaction") | .tokens | percent($model)),
+          $model,
+          (if $s.status == "waiting" then $s.waitingFor | strings // "" | waits_for
+           elif $s.status == "busy" then $l | running_tool($turn) else "" end),
+          $s.sessionId ]
+      | map(. // "" | tostring | gsub("[[:cntrl:]]"; " ")) | join("\t")'
 }
 
-# cr_pane_map -> "pane_pid<TAB>session_name" for every pane across all sessions.
+# _cr_transcript_end <transcript>: the lines at its end that cr_claude_sessions goes by, the
+# newest first: answers, tool results and prompts, and compactions. The rest of the 20 are for
+# the results of tools that ran side by side. Read backwards until there are enough, since a
+# transcript can have hundreds of MB, and a single line of it several. A line merely quoting
+# one of these does not match, as its quotes are escaped. They go by the type of the line, not
+# by what is in it: an answer without a `usage` has to be found as well, and Claude Code also
+# notes copies of its requests, up to 31 in a row, that hold tool results.
+_cr_transcript_end() {
+  [ -n "$1" ] || return 0
+  cr_reverse_lines "$1" 2>/dev/null |
+    grep -a -m 20 -E '"type":"(assistant|user)"|"subtype":"compact_boundary"' 2>/dev/null
+  return 0
+}
+
+# cr_pane_map -> "pane_pid<TAB>session_name<TAB>ours" for every pane across all sessions.
 # pane_pid is the process tmux exec'd in the pane == the claude pid (we launch
-# claude directly). Empty output (status 0) when no server/sessions exist.
+# claude directly). <ours> is 1 for a pane whose process is claude as far as tmux can tell:
+# cr_launch started it, known by that pid at the end of the session's name, or it was started
+# to run claude and does. Not one where claude was typed into a shell, as that has a pid of
+# its own (nor should one be that an interactive shell was started to run, `zsh -ic claude`,
+# but tmux cannot tell). Empty output (status 0) when no server/sessions exist.
 cr_pane_map() {
+  local ours
+  ours="#{||:#{m:*-#{pane_pid},#{session_name}},#{&&:#{m:*claude*,#{pane_start_command}},#{==:#{pane_current_command},claude}}}"
   # shellcheck disable=SC2086
-  $CR_TMUX list-panes -a -F '#{pane_pid}'$'\t''#{session_name}' 2>/dev/null || true
+  $CR_TMUX list-panes -a -F '#{pane_pid}'$'\t''#{session_name}'$'\t'"$ours" 2>/dev/null || true
 }
 
 # cr_pane_titles -> "<pane_pid>\t<raw pane title>" per pane, on stdout.
-# The title Claude Code itself pushed into the terminal. Unlike tier 2 it cannot
-# point at a *different* session: abtop's session_id is a guess that
-# picks the most recently written transcript in the project directory, which is
-# the wrong one whenever a second Claude session ran in the same directory (a
-# cross-session message is enough). Raw here; cr_pane_title_clean judges it.
+# The title Claude Code itself pushed into the terminal. Raw here; cr_pane_title_clean
+# judges it.
 # `-a` is load-bearing: without it tmux reports only the *current* session's panes
 # and every other session silently loses tier 1 (pinned by a test).
-# The swallowed error is a known blind spot, but a narrow one: a server that
-# cannot be reached fails cr_pane_map too, so every row becomes an N row and the
-# menu has no session to attach (those still running are listed as outside
-# claude-remote). That is loud. The one
-# harmful shape is a failure here while cr_pane_map succeeds (a transient error
-# between the two calls): the rows render, tier 2 answers all of them, and the
-# picker looks healthy while showing foreign names. Left as is — a TSV stream has
-# no honest third state and the picker must still render — but that is the case
-# to suspect if names go wrong again.
+# An error is swallowed: a server that cannot be reached fails cr_pane_map too, so every row
+# becomes an N row, which is loud; a failure here alone leaves the titles to the transcripts.
 cr_pane_titles() {
   # shellcheck disable=SC2086
   $CR_TMUX list-panes -a -F '#{pane_pid}'$'\t''#{pane_title}' 2>/dev/null || true
@@ -2056,8 +2068,7 @@ cr_pane_titles() {
 #   - the placeholder answers "is it a real title?" — Claude Code shows it until
 #     a /rename or a generated title exists, which is the common case.
 # Both answers are "" so the caller falls through to its next tier — which is the
-# transcript, NOT the project name: an empty answer here is not a safe default,
-# it is a return to the source this tier was added to bypass.
+# transcript, not the project name.
 # Out-variable rather than stdout, against the file's usual convention: this runs
 # once per row on every redraw, and `$(…)` would fork per row — measured ~0.65 ms,
 # some fifteen times the whole fork-free tier (~41 µs/row) and forty times the pid
@@ -2096,11 +2107,11 @@ cr_pane_title_for_row() {
 }
 
 # The awk function dispname(): the name a session is shown AND found by, for the current
-# resolved row — the session title (col 10), else abtop's project (col 4), else the tmux
+# resolved row — the session title (col 10), else the project (col 4), else the tmux
 # name (col 2, empty in an N row) minus its -<pid> suffix (col 3). One definition, spliced
 # in front of cr_format_rows (which ellipsises it) and cr_session_names (which keeps it
 # whole for --attach), so what the picker shows (before the ellipsis) is what --attach
-# matches. Col 4 is abtop's *live* project, so a session running in a git
+# matches. Col 4 comes from the live directory, so a session running in a git
 # worktree shows the worktree rather than the directory it was launched from.
 # SC2016: $2…$10 are awk fields, not shell expansions.
 # shellcheck disable=SC2016
@@ -2130,18 +2141,18 @@ cr_format_rows() {
       if (m ~ /opus/) return "opus"
       if (m ~ /sonnet/) return "sonnet"
       if (m ~ /haiku/) return "haiku"
-      if (m == "" || m == "-") return "—"
+      if (m == "") return "—"
       return m
     }
     function glyph(s) {
-      if (s == "Executing" || s == "Thinking") return "►"
-      if (s == "Waiting") return "◐"
-      if (s == "Idle") return "○"
+      if (s == "busy") return "►"
+      if (s == "waiting") return "◐"
+      if (s == "idle") return "○"
       return "·"
     }
     function statuscolor(s) {
-      if (s == "Executing" || s == "Thinking") return "\033[32m"
-      if (s == "Waiting") return "\033[33m"
+      if (s == "busy") return "\033[32m"
+      if (s == "waiting") return "\033[33m"
       return ""
     }
     function ctxcolor(c) {
@@ -2169,7 +2180,7 @@ cr_format_rows() {
       #    name and, in $11, the origin (cr_outside_label).
       n++
       s_lead[n] = kind == "N" ? "  " : $2 "\t"
-      s_pid[n] = $3; s_status[n] = $5; s_ctx[n] = $6 + 0
+      s_pid[n] = $3; s_status[n] = $5; s_ctx[n] = $6
       s_model[n] = shortmodel($7)
       s_last[n] = kind == "N" ? $11 : vistrunc($8, 24)
       s_name[n] = vistrunc(dispname(), 38)
@@ -2185,16 +2196,16 @@ cr_format_rows() {
     # lets a single printf serve both.
     END {
       for (i = 1; i <= n; i++) {
-        ctx = s_ctx[i]
+        # Not 0% where nothing is known: that would be a claim.
+        ctx_str = s_ctx[i] == "" ? "   —" : sprintf("%3d%%", s_ctx[i])
         pad = sprintf("%*s", width - (vislen(s_name[i]) + 2 + length(s_pid[i])), "")
         if (color == "1") {
           g = statuscolor(s_status[i]) glyph(s_status[i]) "\033[0m"
           label = s_name[i] " \033[2m#" s_pid[i] "\033[0m" pad
-          ctx_str = ctxcolor(ctx) sprintf("%3d%%", ctx) "\033[0m"
+          if (s_ctx[i] != "") ctx_str = ctxcolor(s_ctx[i] + 0) ctx_str "\033[0m"
         } else {
           g = glyph(s_status[i])
           label = s_name[i] " #" s_pid[i] pad
-          ctx_str = sprintf("%3d%%", ctx)
         }
         # Not %-6s: that pads by bytes too, and the dash for "no model" has three. A
         # negative width would left-justify, i.e. add blanks behind a longer model.
@@ -2269,57 +2280,39 @@ cr_filter_menu() {
 }
 
 # cr_session_rows -> the resolved S/N stream (cr_join + cr_resolve_titles) of the live
-# sessions; nothing when there is no claude session. Two statuses are the caller's cue for
-# the plain fallback: cr_abtop_sessions' own 1 (abtop missing or failing, or its output
-# unusable) and 3 (it took too long), and 2 when abtop reports no session although a pane
-# runs claude or a session of ours exists. It does that, with exit 0 and no word, when the
-# `ps` it relies on does not work. The explicit `return 0` keeps a downstream stage's
-# status from being mistaken for one of them.
+# sessions; nothing when there is no claude session. Returns 1 exactly when
+# cr_claude_sessions does, the caller's cue for the plain fallback; the explicit `return 0`
+# keeps a downstream stage's status from being mistaken for that.
 cr_session_rows() {
-  local abtop_rows
-  abtop_rows="$(cr_abtop_sessions)" || return
-  if [ -z "$abtop_rows" ]; then
-    # tmux asks the kernel, not ps. Not `| grep -q`: that ends the pipe early, and under
-    # pipefail tmux's SIGPIPE would turn the answer round.
-    # shellcheck disable=SC2086
-    case "$($CR_TMUX list-panes -a -F "$CR_OURS_COND" 2>/dev/null)" in
-      *1*) return 2 ;;
-    esac
-    return 0
-  fi
-  printf '%s\n' "$abtop_rows" | cr_join <(cr_pane_map) | cr_resolve_titles <(cr_pane_titles)
+  local rows
+  rows="$(cr_claude_sessions)" || return 1
+  printf '%s\n' "$rows" | cr_join <(cr_pane_map) | cr_resolve_titles <(cr_pane_titles)
   return 0
 }
 
-# cr_plain_sessions [claude] -> "session<TAB>title" for the tmux sessions on the server,
-# except $CR_ANCHOR, the newest first (abtop's order, but for sessions created in the same
-# second, as a restore does): what is known of the sessions without abtop. The title is
-# the one Claude Code gave the active pane, "" when it gave none. With `claude` only those
-# known to run one in any pane (CR_OURS_SESSION_COND); without it all of them, Claude or
-# not. The holding session is internal plumbing (see cr_ensure_anchor), so it is neither
-# listed nor an --attach target.
+# cr_plain_sessions -> "session<TAB>title" for the tmux sessions on the server, Claude or
+# not, except $CR_ANCHOR, the newest first (as cr_claude_sessions lists them): what is known
+# when claude reports nothing. The title is the one Claude Code gave the active pane, "" when
+# it gave none. The holding session is internal plumbing (see cr_ensure_anchor), so it is
+# neither listed nor an --attach target.
 cr_plain_sessions() {
-  local line claude session
+  local line session
   # shellcheck disable=SC2086
-  $CR_TMUX list-sessions -F "#{session_created} #{pane_pid} $CR_OURS_SESSION_COND #{session_name}"$'\t''#{pane_title}' 2>/dev/null |
+  $CR_TMUX list-sessions -F "#{session_created} #{pane_pid} #{session_name}"$'\t''#{pane_title}' 2>/dev/null |
     LC_ALL=C sort -k1,1nr -k2,2nr |
     while IFS= read -r line; do
       line=${line#* * } # past the two numbers; a session name may hold blanks
-      claude=${line%% *}
-      line=${line#* }
       session=${line%%$'\t'*}
       [ "$session" != "$CR_ANCHOR" ] || continue
-      [ -z "${1:-}" ] || [ "$claude" = 1 ] || continue
       cr_pane_title_clean "${line#*$'\t'}"
       printf '%s\t%s\n' "$session" "$CR_PANE_TITLE"
     done
 }
 
-# cr_plain_session_lines [claude] -> cr_plain_sessions as menu lines,
-# "session<TAB>display". The display is "title (session)", as the restart names a session,
-# or the tmux name alone.
+# cr_plain_session_lines -> cr_plain_sessions as menu lines, "session<TAB>display". The
+# display is "title (session)", as the restart names a session, or the tmux name alone.
 cr_plain_session_lines() {
-  cr_plain_sessions "$@" | awk -F'\t' '{ print $1 "\t" ($2 == "" ? $1 : $2 " (" $1 ")") }'
+  cr_plain_sessions | awk -F'\t' '{ print $1 "\t" ($2 == "" ? $1 : $2 " (" $1 ")") }'
 }
 
 # _cr_tag <letter> / _cr_untag <letter>: put "<letter><TAB>" in front of each line of
@@ -2328,14 +2321,8 @@ cr_plain_session_lines() {
 _cr_tag() { LC_ALL=C sed "s/^/$1"$'\t'"/"; }
 _cr_untag() { LC_ALL=C sed -n "s/^$1"$'\t'"//p"; }
 
-# _cr_abtop_problem <status>: why cr_session_rows returned <status>, for the notes.
-_cr_abtop_problem() {
-  case $1 in
-    2) echo "abtop sieht keine Session" ;;
-    3) echo "abtop braucht länger als $CR_ABTOP_TIMEOUT s" ;;
-    *) echo "abtop nicht verfügbar" ;;
-  esac
-}
+# Why there is only the plain list, for the notes.
+CR_NO_REPORT="claude agents nicht verfügbar"
 
 # _cr_tagged_menu [<status> <rows>]: the menu in one stream, its entries tagged M, its
 # footnote F. From what cr_session_rows returned and printed, or from a call of its own.
@@ -2348,23 +2335,22 @@ _cr_tagged_menu() {
     printf '%s\n' "$joined" | cr_footnote | _cr_tag F
   else
     cr_plain_session_lines | _cr_tag M
-    echo "($(_cr_abtop_problem "$rc") — reduzierte Anzeige)" | _cr_tag F
+    echo "($CR_NO_REPORT — reduzierte Anzeige)" | _cr_tag F
   fi
 }
 
 # cr_read_menu [<status> <rows>]: sets CR_MENU to the "session<TAB>display" lines of the
 # attachable sessions, CR_FOOTNOTE to the note that goes with them and CR_WARNING to
 # cr_anchor_warning's, which the pick functions show above the entries; each is empty when
-# there is none. Falls back to a raw tmux session list if abtop is unavailable. What goes
+# there is none. Falls back to a raw tmux session list without a report. What goes
 # wrong meanwhile (awk, jq, bash itself) joins the footnote: on the terminal fzf would
 # cover it, and the list would come up short or empty without a word. One tagged stream
 # and not two files, because a full disk refuses the files, and an empty menu then looks
-# as if no session were running. The anchor is asked last: abtop takes some seconds to
-# answer. <status> and <rows> are those of a cr_session_rows the caller has just made.
+# as if no session were running. The anchor is asked last, so that its warning is the
+# freshest. <status> and <rows> are those of a cr_session_rows the caller has just made.
 # shellcheck disable=SC2120 # the bin passes them
 cr_read_menu() {
   local all
-  CR_PENDING=""
   # The errors are collected first: written while the entries are, a full buffer ends in the
   # middle of a line and glues the next entry to it.
   all="$(_cr_tagged_menu "$@" 2> >(
@@ -2377,27 +2363,17 @@ cr_read_menu() {
 }
 
 # cr_plain_label <session>: how the plain list shows it, "title (session)": for a question
-# about it, since abtop's list shows no tmux name and the plain one may be gone.
+# about it, since the menu shows no tmux name.
 cr_plain_label() {
   local label
   label="$(cr_plain_session_lines | CR_LABEL_OF="$1" awk -F'\t' '$1 "" == ENVIRON["CR_LABEL_OF"] "" { print $2; exit }')"
   printf '%s\n' "${label:-$1}"
 }
 
-# cr_read_menu_at_once: what cr_read_menu sets, from tmux alone and so without a wait, for a
-# menu that gets the rest later (CR_PENDING, see cr_fzf_update). It holds the sessions that
-# list will hold: those that are not claude's only when there is no other.
-cr_read_menu_at_once() {
-  CR_MENU="$(cr_plain_session_lines claude)"
-  [ -n "$CR_MENU" ] || CR_MENU="$(cr_plain_session_lines)"
-  CR_FOOTNOTE="" CR_PENDING=1
-  CR_WARNING="$(cr_anchor_warning)"
-}
-
 # cr_menu_lines: cr_read_menu's lines on stdout, its warning and footnote on stderr, for
 # --list. Prints nothing when there is none of them.
 cr_menu_lines() {
-  local CR_MENU CR_FOOTNOTE CR_WARNING CR_PENDING
+  local CR_MENU CR_FOOTNOTE CR_WARNING
   # shellcheck disable=SC2119
   cr_read_menu
   [ -z "$CR_WARNING" ] || printf '%s\n' "$CR_WARNING" >&2
@@ -2416,15 +2392,15 @@ cr_shell_quote() {
 # cr_attach_lookup <name> <status> <rows> -> cr_find_session's verdict over the live
 # sessions (stdout), as cr_session_rows returned and printed them, plus a note on stderr
 # where the verdict alone would mislead:
-# - "none" with abtop: the sessions running outside claude-remote, since those cannot be
+# - "none" with a report: the sessions running outside claude-remote, since those cannot be
 #   found here, and resuming the conversation of one as the --attach hint suggests would
 #   start a second process on it. When <name> is exactly the title of one of them the
 #   verdict is "outside" instead, which the caller answers without that hint.
-# - Without abtop only what tmux knows is searched: the titles of the panes and the tmux
+# - Without a report only what tmux knows is searched: the titles of the panes and the tmux
 #   names. "none" then becomes a bare "ambiguous" (no candidates: the picker shows every
-#   session), as the name may be one abtop alone knows, such as the project of an untitled
-#   session; an exact hit says that it
-#   was found without abtop, since the plain list holds any tmux session, not just Claude.
+#   session), as the name may be one tmux does not know, such as the project of an untitled
+#   session; an exact hit says how it was found, since the plain list holds any tmux session,
+#   not just Claude.
 cr_attach_lookup() {
   local rc="$2" rows="$3" verdict
   if [ "$rc" -eq 0 ]; then
@@ -2436,7 +2412,7 @@ cr_attach_lookup() {
   else
     verdict="$(cr_plain_sessions | cr_find_session "$1")"
     case "$verdict" in
-      exact*) echo "($(_cr_abtop_problem "$rc") — nur Titel und Namen aus tmux durchsucht)" >&2 ;;
+      exact*) echo "($CR_NO_REPORT — nur Titel und Namen aus tmux durchsucht)" >&2 ;;
       none) verdict=ambiguous ;;
     esac
   fi
@@ -2444,23 +2420,26 @@ cr_attach_lookup() {
 }
 
 # cr_join <panemap_file>
-# stdin: abtop TSV rows (pid \t project \t status \t ctx \t model \t task \t session_id)
+# stdin: cr_claude_sessions' rows (pid \t project \t status \t ctx \t model \t task \t session_id)
 # stdout: 'S\t<session>\t<row>' for attachable claude sessions,
 #         'N\t\t<row>' for claude sessions with no matching tmux pane. The session
 #         column is there but empty, so both kinds have their fields in the same place.
+# Below them an S row with nothing but session and pid for each session of ours (see
+# cr_pane_map) that is not reported: one still loading its .envrc, or a claude with another
+# CLAUDE_CONFIG_DIR. It runs and can be attached, so it must not be missing without a word.
 cr_join() {
-  local panemap="$1"
-  awk -F'\t' -v panefile="$panemap" '
+  awk -F'\t' -v panefile="$1" '
     BEGIN {
       while ((getline line < panefile) > 0) {
-        n = split(line, a, "\t"); if (n >= 2) sess[a[1]] = a[2]
+        n = split(line, a, "\t"); if (n < 2) continue
+        sess[a[1]] = a[2]
+        if (a[3] == 1) ours[++m] = a[1]
       }
     }
-    {
-      pid = $1
-      if (pid in sess) { print "S\t" sess[pid] "\t" $0 }
-      else { print "N\t\t" $0 }
-    }
+    $0 == "" { next }
+    $1 in sess { print "S\t" sess[$1] "\t" $0; seen[$1] = 1; next }
+    { print "N\t\t" $0 }
+    END { for (i = 1; i <= m; i++) if (!(ours[i] in seen)) print "S\t" sess[ours[i]] "\t" ours[i] "\t\t\t\t\t\t" }
   '
 }
 
@@ -2504,7 +2483,7 @@ cr_ensure_line() {
 
 # cr_tmux_claude_pane_cond -> the tmux format that is true in a pane whose
 # foreground process image is named like Claude. It rides on the same property
-# the abtop join needs: cr_launch's inner `exec` leaves `claude` as the pane
+# the pid join needs: cr_launch's inner `exec` leaves `claude` as the pane
 # process, so pane_current_command is `claude` — had we wrapped it in a shell,
 # this would read `zsh` and the condition would be blind.
 #
@@ -2519,14 +2498,6 @@ cr_ensure_line() {
 cr_tmux_claude_pane_cond() {
   printf '%s\n' '#{m:*claude*,#{pane_current_command}}'
 }
-
-# The tmux format that is true in a pane that runs claude or was started by cr_launch, whose
-# session has the pid in its name: that finds a claude whose process is called otherwise
-# (the native installer names the file after its version).
-CR_OURS_COND="#{||:$(cr_tmux_claude_pane_cond),#{m:*-#{pane_pid},#{session_name}}}"
-# The same for a session: true when any pane of any of its windows is one. (Asked of a
-# session, the format above looks at its active pane only.)
-CR_OURS_SESSION_COND="#{m:*1*,#{W:#{P:$CR_OURS_COND}}}"
 
 # cr_tmux_ctrl_z_line -> the ~/.tmux.conf line installing that key binding.
 # Emitted as ONE line because that is the unit cr_ensure_line both appends and
@@ -2574,7 +2545,7 @@ cr_sshd_running() {
   (exec 3<>"/dev/tcp/127.0.0.1/${CR_SSH_PORT}") 2>/dev/null
 }
 
-# cr_augment_path: append common tool locations to PATH so abtop/tmux/jq/fzf/claude
+# cr_augment_path: append common tool locations to PATH so tmux/jq/fzf/claude
 # resolve even under a stripped environment (e.g. an SSH forced command, whose PATH
 # is typically just /usr/bin:/bin:/usr/sbin:/sbin). Appends (does not prepend) so an
 # already-present entry keeps priority; only adds dirs that exist and aren't on PATH.
@@ -2688,126 +2659,6 @@ cr_term_rows() {
   printf '%s\n' "$size"
 }
 
-# The entry that starts a session, below the sessions.
-CR_FZF_NEW="__NEW__"$'\t'"＋ neue Session"
-# The pane below the menu, see cr_pick_fzf.
-CR_FZF_PANE_WINDOW='default,down,33%,border-top,~1'
-
-# cr_fzf_can_update: 0 when fzf can take the details later (cr_fzf_update). That needs 0.73:
-# earlier versions lack the actions or, with them, drop the list they are handed. Asked for
-# by `every`, which came with it; an fzf that knows no such event refuses its options with
-# 2, else it answers 1, as nothing matches. A few ms.
-cr_fzf_can_update() {
-  local rc=0
-  fzf --filter=x --id-nth=1 --bind='every(9):bg-transform:true' </dev/null >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 1 ]
-}
-
-# _cr_fzf_layout <footnote> [<note>]: sets CR_FZF_HEADER, the lines above the entries, with
-# <note> as the one below the keys, and CR_FZF_PANE, the text of the pane below them, ""
-# when there is no pane.
-_cr_fzf_layout() {
-  local footnote="$1" rows
-  # Two lines of keys: in one, an 80-column terminal cut Ctrl-T and ESC off.
-  CR_FZF_HEADER="claude-remote — Enter: attach · Ctrl-X: beenden · Ctrl-R: aktualisieren"$'\n'
-  CR_FZF_HEADER="${CR_FZF_HEADER}Ctrl-T: Server neu starten · ESC: beenden"
-  [ -z "${2:-}" ] || CR_FZF_HEADER="${CR_FZF_HEADER}"$'\n'"$2"
-  # The warning always stays in the header, next to the entries, so it counts as well.
-  [ -z "${CR_WARNING:-}" ] || CR_FZF_HEADER="${CR_FZF_HEADER}"$'\n'"${CR_WARNING}"
-  # Not by stripping all but the newlines with ${…//…/}: bash 3.2 takes seconds for that.
-  rows="$(printf '%s\n' "${CR_WARNING:+$CR_WARNING$'\n'}$footnote" | wc -l)"
-  CR_FZF_PANE=""
-  if [ -n "$footnote" ] && [ $((rows * 3)) -gt "$(cr_term_rows)" ]; then
-    CR_FZF_PANE="$footnote"
-  elif [ -n "$footnote" ]; then
-    CR_FZF_HEADER="${CR_FZF_HEADER}"$'\n'"${footnote}"
-  fi
-}
-
-# _cr_fzf_print <text>: a shell command that prints <text>, for an action of fzf. In
-# base64, so that nothing in a title is read by fzf (a parenthesis would end the action)
-# or run by the shell. Returns 1 when there is no base64 to do it.
-_cr_fzf_print() {
-  local code
-  code="$(printf '%s\n' "$1" | base64 | tr -d '\n')"
-  [ -n "$code" ] || return 1
-  printf 'printf %%s %s | base64 -d' "$code"
-}
-
-# _cr_fzf_keys: the keys of the entries on stdin, in their order, separated by tabs.
-_cr_fzf_keys() { cut -f1 | tr '\n' '\t'; }
-
-# _cr_fzf_rows: CR_MENU's entries in the places of those shown (CR_FZF_SHOWN), so that none
-# moves under the cursor, then those that are new. One that is shown but not in CR_MENU
-# keeps its line as well: marked when its session has ended, which takes a tmux that answers
-# without it, and else as it is. A session with two claudes has two entries.
-_cr_fzf_rows() {
-  local alive
-  # shellcheck disable=SC2086
-  alive="$($CR_TMUX list-sessions -F '#{session_name}' 2>/dev/null)" || alive=""
-  printf '%s\n' "$CR_MENU" | CR_FZF_ALIVE="$alive" awk -F'\t' '
-    BEGIN {
-      n = split(ENVIRON["CR_FZF_SHOWN"], shown, "\n")
-      for (i = 1; i <= n; i++) { split(shown[i], f, "\t"); key[i] = f[1]; known[f[1]] = 1 }
-      m = split(ENVIRON["CR_FZF_ALIVE"], a, "\n")
-      for (i = 1; i <= m; i++) alive[a[i]] = 1
-    }
-    $0 == "" { next }
-    $1 in known { line[$1] = ($1 in line) ? line[$1] "\n" $0 : $0; next }
-    { rest = rest $0 "\n" }
-    END {
-      for (i = 1; i <= n; i++) {
-        if (key[i] == "") continue
-        if (key[i] in line) print line[key[i]]
-        else print shown[i] ((m == 0 || key[i] in alive) ? "" : " — beendet")
-      }
-      printf "%s", rest
-    }'
-}
-
-# cr_fzf_update: the other half of a menu that was opened with CR_PENDING. fzf runs it in
-# the background and performs the actions it prints: the header, the pane and the entries
-# as cr_read_menu has them, each in its place (_cr_fzf_rows).
-# - The entries are replaced only while no search is typed, which fzf decides when it gets
-#   here: it ranks by the text of an entry, and the details change that text, so another
-#   session would move under the cursor, or the one that was found be gone. A first letter
-#   typed in the few ms between that decision and the new list is ranked twice (measured: 12
-#   to 24 ms apart), which nobody can react to, or rarely keeps the list as it was.
-# - When entries were added, fzf is told to follow the one under the cursor (by its key,
-#   --id-nth), since `＋ neue Session` moves down then. Only then: while it looks for it, fzf
-#   drops every key, and a search being typed lost letters that way (measured).
-# - What fails here must not take the list away that is there: without entries the old ones
-#   stay, and without a way to hand anything over it returns 1 (see CR_FZF_UPDATE).
-cr_fzf_update() {
-  local rows entries header searching follow="" again="Ctrl-R versucht es erneut"
-  cr_read_menu
-  if ! rows="$(_cr_fzf_rows)" || [ -z "$rows" ]; then
-    rows="${CR_FZF_SHOWN:-$CR_MENU}"
-    [ -z "$CR_MENU" ] || CR_FOOTNOTE="(Status nicht verfügbar — $again)${CR_FOOTNOTE:+$'\n'$CR_FOOTNOTE}"
-  fi
-  entries="${rows:+$rows$'\n'}$CR_FZF_NEW"
-  if [ "$(printf '%s\n' "$entries" | _cr_fzf_keys)" != "$(printf '%s\n' "${CR_FZF_SHOWN:+$CR_FZF_SHOWN$'\n'}$CR_FZF_NEW" | _cr_fzf_keys)" ]; then
-    follow="track-current+"
-  fi
-  _cr_fzf_layout "$CR_FOOTNOTE" "Details nach Ctrl-R – beim Suchen bleibt die Liste stehen"
-  searching="$(_cr_fzf_print "$CR_FZF_HEADER")" || return 1
-  _cr_fzf_layout "$CR_FOOTNOTE"
-  header="$(_cr_fzf_print "$CR_FZF_HEADER")" || return 1
-  entries="$(_cr_fzf_print "$entries")" || return 1
-  if [ -n "$CR_FZF_PANE" ]; then
-    printf 'change-preview-window(%s)+change-preview(%s)+' "$CR_FZF_PANE_WINDOW" "$(_cr_fzf_print "$CR_FZF_PANE")"
-  fi
-  printf "transform:if [ -n \"\$FZF_QUERY\" ]; then echo 'transform-header(%s)'; else echo 'transform-header(%s)+%sreload-sync(%s)'; fi" \
-    "$searching" "$header" "$follow" "$entries"
-}
-
-# The command fzf runs for it. When that fails altogether (no bash, no base64), the header
-# must not go on speaking of a status to come: it then shows CR_FZF_FAILED. printf, since
-# the echo of macOS' sh would turn the \n into a line break.
-# shellcheck disable=SC2016 # expanded by the shell fzf runs it in
-CR_FZF_UPDATE='bash -c '\''set -uo pipefail; . "$CR_FZF_LIB" && cr_fzf_update'\'' 2>/dev/null ||
-  printf %s '\''transform-header(printf "%s\n" "$CR_FZF_FAILED")'\'
-
 # cr_pick_fzf <footnote> <menu-line>...
 # Presents the menu via fzf (interactive, uses /dev/tty), and echoes a selection
 # TOKEN on stdout: a tmux session name, __NEW__, __RELOAD__ (Ctrl-R, re-fetch the
@@ -2824,59 +2675,44 @@ CR_FZF_UPDATE='bash -c '\''set -uo pipefail; . "$CR_FZF_LIB" && cr_fzf_update'\'
 # on the alternate screen and reporting the mouse; so that is put back first, but only
 # where it is raw: otherwise fzf is gone properly, and leaving an alternate screen nobody
 # is on moves the cursor up, so that the menu would cover what fzf said.
-# With CR_PENDING (cr_read_menu_at_once) fzf fetches the rest itself, see cr_fzf_update.
+# The keys stand on two header lines: in one, an 80-column terminal cut Ctrl-T and ESC off.
 # Enter does nothing while the search matches no entry; fzf's own `accept` would end it
 # there without a choice, which is how ESC arrives.
 # The footnote goes into the header while it takes, together with the warning, up to a
-# third of the screen, else into a scrollable pane of that size below the menu. fzf
-# neither scrolls nor limits a header: a long one pushes every entry off the screen while
-# Enter still picks the invisible one, and its own end is cut. The pane's command prints
-# CR_FZF_OUTSIDE, so no text of it is ever parsed by a shell, and runs in sh rather than
-# the login shell. `~1` keeps the heading in place while the rest scrolls; a full page
-# would therefore skip one row each time (fzf scrolls by the pane's height, heading
-# included), so the keys go by half pages.
+# third of the screen, else into a scrollable pane of that size below the menu. fzf neither
+# scrolls nor limits a header: a long one pushes every entry off the screen while Enter
+# still picks the invisible one, and its own end is cut. The pane's command prints
+# CR_FZF_OUTSIDE, so no text of it is ever parsed by a shell, and runs in sh rather than the
+# login shell. `~1` keeps the heading in place while the rest scrolls; a full page would
+# therefore skip one row each time (fzf scrolls by the pane's height, heading included), so
+# the keys go by half pages.
 cr_pick_fzf() {
   local footnote="$1"
   shift
-  local lines=() shown=""
-  if [ "$#" -gt 0 ]; then
-    lines=("$@")
-    shown="$(printf '%s\n' "$@")"
-  fi
-  lines+=("$CR_FZF_NEW")
-  local failed=""
-  if [ -n "${CR_PENDING:-}" ]; then
-    _cr_fzf_layout "$footnote" "Status nicht verfügbar – Ctrl-R versucht es erneut"
-    failed="$CR_FZF_HEADER"
-  fi
-  _cr_fzf_layout "$footnote" "${CR_PENDING:+Status wird geladen …}"
+  local header="claude-remote — Enter: attach · Ctrl-X: beenden · Ctrl-R: aktualisieren"
+  header="${header}"$'\n'"Ctrl-T: Server neu starten · ESC: beenden"
   local opts=(--ansi --delimiter=$'\t' --with-nth='2..' --prompt='Session> ' --reverse
-    --no-multi --expect='ctrl-r,ctrl-x,ctrl-t' --bind='enter:accept-non-empty'
-    --header="$CR_FZF_HEADER")
-  # Ctrl-F and Ctrl-B scroll the pane where there is one, and else move within the search as
-  # always; with CR_PENDING that shows only later.
-  if [ -n "$CR_FZF_PANE" ] || [ -n "${CR_PENDING:-}" ]; then
+    --no-multi --expect='ctrl-r,ctrl-x,ctrl-t' --bind='enter:accept-non-empty')
+  local rows
+  # The warning always stays in the header, next to the entries, so it counts as well.
+  [ -z "${CR_WARNING:-}" ] || header="${header}"$'\n'"${CR_WARNING}"
+  # Not by stripping all but the newlines with ${…//…/}: bash 3.2 takes seconds for that.
+  rows="$(printf '%s\n' "${CR_WARNING:+$CR_WARNING$'\n'}$footnote" | wc -l)"
+  if [ -n "$footnote" ] && [ $((rows * 3)) -gt "$(cr_term_rows)" ]; then
     # shellcheck disable=SC2016 # expanded by the pane's sh, not here
     opts+=(--preview='printf "%s\n" "$CR_FZF_OUTSIDE"'
-      --preview-window="$CR_FZF_PANE_WINDOW"
-      --preview-label=' Ctrl-F/Ctrl-B: blättern ')
+      --preview-window='default,down,33%,border-top,~1'
+      --preview-label=' Ctrl-F/Ctrl-B: blättern '
+      --bind='ctrl-f:preview-half-page-down,ctrl-b:preview-half-page-up')
+  elif [ -n "$footnote" ]; then
+    header="${header}"$'\n'"${footnote}"
   fi
-  if [ -n "$CR_FZF_PANE" ]; then
-    opts+=(--bind='ctrl-f:preview-half-page-down,ctrl-b:preview-half-page-up')
-  elif [ -n "${CR_PENDING:-}" ]; then
-    # shellcheck disable=SC2016 # expanded by the shell fzf runs it in
-    opts+=(--preview-window=hidden
-      --bind='ctrl-f:transform([ "${FZF_PREVIEW_LINES:-0}" -gt 0 ] && echo preview-half-page-down || echo forward-char)'
-      --bind='ctrl-b:transform([ "${FZF_PREVIEW_LINES:-0}" -gt 0 ] && echo preview-half-page-up || echo backward-char)')
-  fi
-  if [ -n "${CR_PENDING:-}" ]; then
-    # Once it has followed an entry to its new line, it must not go on doing so in a search.
-    opts+=(--id-nth=1 --bind='load:untrack-current' --bind="start:bg-transform:$CR_FZF_UPDATE")
-  fi
+  local lines=()
+  [ "$#" -gt 0 ] && lines=("$@")
+  lines+=("__NEW__"$'\t'"＋ neue Session")
   local out key chosen sess rc=0
   # Not through a pipe: its status could be the printf's.
-  out="$(CR_FZF_OUTSIDE="$CR_FZF_PANE" CR_FZF_SHOWN="$shown" CR_FZF_FAILED="$failed" \
-    CR_FZF_LIB="$_CR_LIB_DIR/claude-remote-lib.sh" SHELL=/bin/sh fzf "${opts[@]}" \
+  out="$(CR_FZF_OUTSIDE="$footnote" SHELL=/bin/sh fzf "${opts[@]}" --header="$header" \
     < <(printf '%s\n' "${lines[@]}"))" || rc=$?
   case $rc in
     0 | 1 | 130) ;; # chosen, nothing matches, ESC or Ctrl-C

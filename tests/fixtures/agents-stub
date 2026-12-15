@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stub standing in for `claude agents --json`. Prints the report named by AGENTS_FIXTURE
+# (see `a_claude` in helpers.bash); without one it fails, to exercise the fallback.
+[ -n "${AGENTS_FIXTURE:-}" ] && [ -f "$AGENTS_FIXTURE" ] || exit 1
+exec cat "$AGENTS_FIXTURE"

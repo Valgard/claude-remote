@@ -30,7 +30,7 @@ teardown() { cr_teardown; }
 
 @test "cr_menu_lines fallback hides the anchor holding session" {
   source "${REPO_ROOT}/lib/claude-remote-lib.sh"
-  export CR_ABTOP=/nonexistent # force the fallback (abtop unavailable)
+  export CR_AGENTS=/nonexistent # force the fallback
   cr_ensure_anchor
   cr_make_session work >/dev/null # a real fake-claude session
   run cr_menu_lines

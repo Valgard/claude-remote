@@ -55,7 +55,8 @@ r, s, q).
 --attach attaches straight to the session shown as NAME (or named NAME in tmux)
 and returns to the shell on detach, with tmux's exit status; several or only
 partial matches open the menu on just those. No match exits 1, as does a
-missing NAME; without abtop no match opens the menu on every session instead.
+missing NAME; if claude cannot be asked for its sessions, no match opens the
+menu on every tmux session instead.
 --list prints the attachable sessions (session<TAB>display) on stdout, those
 running outside claude-remote and any note on stderr, starts nothing and exits
 0.
@@ -97,7 +98,7 @@ is_action() {
   esac
 }
 
-# --help / -h first, so it starts nothing and queries nothing (no tmux, no abtop). The one
+# --help / -h first, so it starts nothing and queries nothing (no tmux, no claude). The one
 # flag that takes anything after it: asking for help is never wrong.
 case ${1-} in
   -h | --help)
@@ -133,15 +134,8 @@ for arg in "$@"; do
   break
 done
 
-# loading on|off: say that the sessions are being loaded, and wipe that away again. abtop
-# takes seconds, and over SSH a bare cursor looks like a connection that hangs.
-loading() {
-  { [ -t 1 ] && [ -t 2 ]; } || return 0
-  if [ "$1" = on ]; then printf 'Sessions werden geladen … ' >&2; else printf '\r\033[K' >&2; fi
-}
-
 # Set by an undecided --attach: the sessions the menu's first draw is narrowed to, and what
-# it has just learned, as cr_read_menu's arguments, so that abtop is not asked twice.
+# it has just learned, as cr_read_menu's arguments, so that the draw shows exactly them.
 pick_only=""
 known=()
 case $action in
@@ -195,16 +189,14 @@ case $action in
     # the post-exit output stays in the scrollback), with tmux attach's own exit status.
     # Several candidates, or only partial ones, open the menu on just those. Nothing found
     # ends with the way to start an ended session again, or says that the session runs
-    # outside claude-remote — with abtop; without it the menu opens on every session (see
+    # outside claude-remote; without a report the menu opens on every session (see
     # cr_attach_lookup).
     if [ -z "${2:-}" ]; then
       echo "--attach braucht einen Session-Namen" >&2
       exit 1
     fi
     rc=0
-    loading on
     rows="$(cr_session_rows)" || rc=$?
-    loading off
     verdict="$(cr_attach_lookup "$2" "$rc" "$rows")"
     case "$verdict" in
       exact$'\t'*)
@@ -312,12 +304,8 @@ fi
 # here-strings, for which bash 3.2 (the one an SSH forced command finds) writes a file.
 # Only the restart needs one, its snapshot, and refuses without it.
 export CR_COLOR=1
-# at_once: fzf opens with what tmux knows, and gets abtop's details when they are there.
-use_fzf="" at_once=""
-if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then
-  use_fzf=1
-  if cr_fzf_can_update; then at_once=1; fi
-fi
+use_fzf=""
+if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then use_fzf=1; fi
 # covered: fzf's next draw would cover what was just printed, so let it be read first. The
 # numbered menu is printed below it.
 covered() { [ -z "$use_fzf" ] || cr_pause; }
@@ -329,12 +317,8 @@ while true; do
   if [ "${#known[@]}" -gt 0 ]; then
     cr_read_menu "${known[@]}"
     known=()
-  elif [ -n "$use_fzf" ] && [ -n "$at_once" ]; then
-    cr_read_menu_at_once
   else
-    loading on
     cr_read_menu
-    loading off
   fi
   # An undecided --attach narrows the first draw to its candidates.
   if [ -n "$pick_only" ]; then
@@ -355,12 +339,9 @@ while true; do
     rc=0
     selection="$(cr_pick_fzf "${pick_args[@]}")" || rc=$?
     if [ "$rc" -ne 0 ]; then
-      # The list for a menu that gets its details later is too little for one that does not.
-      again="$CR_PENDING"
       # Not the same as ESC: ending here would close the iPad's connection.
       echo "(fzf ist ausgefallen, Status $rc — weiter mit dem einfachen Menü)" >&2
       use_fzf=""
-      [ -z "$again" ] || continue
     fi
   fi
   if [ -z "$use_fzf" ]; then

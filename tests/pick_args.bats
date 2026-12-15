@@ -14,7 +14,7 @@ no_server() {
 }
 
 @test "claude-remote-pick refuses an unknown flag or a bare word instead of opening the menu" {
-  cr_abtop_spy
+  cr_agents_spy
   # `--` as well, which under claude-remote hands the rest to claude, and an empty one.
   for arg in --hlep -x ABC-123 -- ""; do
     # </dev/null: a fall-through into the numbered menu reads EOF and quits, not hangs.
@@ -23,13 +23,13 @@ no_server() {
     [ -z "$output" ]
     grep -qF -- "unbekanntes Argument „${arg}“" <<<"$stderr"
     grep -qF -- 'claude-remote-pick --help' <<<"$stderr"
-    [ ! -e "$ABTOP_SPY_MARK" ]
+    [ ! -e "$AGENTS_SPY_MARK" ]
   done
   no_server
 }
 
 @test "claude-remote-pick refuses a further argument after a flag instead of dropping it" {
-  cr_abtop_spy
+  cr_agents_spy
   # Each flag with one argument more than it takes; --attach and -a take one name, so
   # `--attach meine session` must not quietly look for `meine` alone. The refusal is the
   # only output: without a server --restart, --save and --restore end in an error of their
@@ -42,7 +42,7 @@ no_server() {
     [ -z "$output" ]
     [ "${#stderr_lines[@]}" -eq 1 ]
     grep -qF -- "${args%% *} steht allein" <<<"$stderr"
-    [ ! -e "$ABTOP_SPY_MARK" ]
+    [ ! -e "$AGENTS_SPY_MARK" ]
   done
   # Surplus wins over an empty name, which alone exits 1.
   run --separate-stderr claude-remote-pick --attach "" x </dev/null

@@ -65,7 +65,7 @@ sessions() { $CR_TMUX list-sessions -F '#{session_name}'; }
 
 @test "claude-remote refuses --pick and --attach that do not stand alone" {
   # Otherwise `claude-remote -l x --pick` would hand --pick to claude itself.
-  cr_abtop_spy
+  cr_agents_spy
   for args in "--pick x" "-l x --pick" "--no-attach --pick" "--attach meine session" \
     "-a meine session" "-l x --attach y" "--no-attach -a"; do
     # shellcheck disable=SC2086 # the words are the arguments
@@ -75,7 +75,7 @@ sessions() { $CR_TMUX list-sessions -F '#{session_name}'; }
     [ "${#stderr_lines[@]}" -eq 1 ]
     # Under the name it was called by.
     grep -qE -- '^claude-remote: (--pick|--attach|-a) steht allein \(' <<<"$stderr"
-    [ ! -e "$ABTOP_SPY_MARK" ]
+    [ ! -e "$AGENTS_SPY_MARK" ]
   done
   # The last one was an --attach: what a surplus word most likely was.
   grep -qF 'einen Namen mit Leerzeichen in Anführungszeichen setzen' <<<"$stderr"

@@ -90,23 +90,23 @@ make_transcript_named() {
 
 @test "cr_resolve_titles appends the title to S rows" {
   make_transcript "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-7.jsonl"
-  joined="$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-7\n')"
+  joined="$(printf 'S\tdemo-5\t5\tdemo\tbusy\t10\topus\ttask\tsid-7\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles" _ "$joined"
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-7\taktueller-name')" ]
+  [ "${lines[0]}" = "$(printf 'S\tdemo-5\t5\tdemo\tbusy\t10\topus\ttask\tsid-7\taktueller-name')" ]
 }
 
 @test "cr_resolve_titles appends an empty column when no title is set" {
   printf '%s\n' '{"type":"user"}' > "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-8.jsonl"
-  joined="$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-8\n')"
+  joined="$(printf 'S\tdemo-5\t5\tdemo\tbusy\t10\topus\ttask\tsid-8\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles" _ "$joined"
   [ "$status" -eq 0 ]
   # trailing empty field: the row still has the title column, it is just empty
-  [ "${lines[0]}" = "$(printf 'S\tdemo-5\t5\tdemo\tExecuting\t10\topus\ttask\tsid-8\t')" ]
+  [ "${lines[0]}" = "$(printf 'S\tdemo-5\t5\tdemo\tbusy\t10\topus\ttask\tsid-8\t')" ]
 }
 
-@test "cr_format_rows prefers the /rename title over abtop's project" {
-  joined="$(printf 'S\tcore_keeper-67681\t67681\tcore_keeper\tExecuting\t44\topus\ttask\tsid\tpixaki-adapter\n')"
+@test "cr_format_rows prefers the /rename title over the project" {
+  joined="$(printf 'S\tcore_keeper-67681\t67681\tcore_keeper\tbusy\t44\topus\ttask\tsid\tpixaki-adapter\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_format_rows" _ "$joined"
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" == *"pixaki-adapter #67681"* ]]
@@ -116,33 +116,17 @@ make_transcript_named() {
 }
 
 @test "cr_format_rows falls back to project when the title column is empty" {
-  joined="$(printf 'S\tcore_keeper-64023\t64023\tdrill-in-row-model\tExecuting\t33\topus\ttask\tsid\t\n')"
+  joined="$(printf 'S\tcore_keeper-64023\t64023\tdrill-in-row-model\tbusy\t33\topus\ttask\tsid\t\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_format_rows" _ "$joined"
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" == *"drill-in-row-model #64023"* ]]
-}
-
-@test "cr_abtop_sessions emits the session id as its last column" {
-  source "${REPO_ROOT}/lib/claude-remote-lib.sh"
-  export ABTOP_FIXTURE="${REPO_ROOT}/tests/fixtures/abtop-sample.json"
-  run cr_abtop_sessions
-  [ "$status" -eq 0 ]
-  [[ "${lines[0]}" == *$'\t'"sess-84717" ]]
-  [[ "${lines[1]}" == *$'\t'"sess-90001" ]]
 }
 
 @test "cr_menu_lines shows the /rename title end to end" {
   pid="$(cr_make_session live)"
   sid="sid-e2e"
   make_transcript "${CR_PROJECTS_DIR}/-Users-x-beta/${sid}.jsonl"
-  fixture="${BATS_TEST_TMPDIR}/abtop.json"
-  cat > "$fixture" <<JSON
-{ "sessions": [
-  { "agent_cli":"claude","pid":${pid},"session_id":"${sid}","project_name":"liveproj",
-    "status":"Idle","model":"opus","context_percent":5,"current_task":"alive" }
-] }
-JSON
-  export ABTOP_FIXTURE="$fixture"
+  a_claude "$pid" liveproj idle "$sid"
   source "${REPO_ROOT}/lib/claude-remote-lib.sh"
   run cr_menu_lines
   [ "$status" -eq 0 ]
@@ -223,7 +207,7 @@ JSON
   # The case the whole feature exists for: two sessions, same directory.
   make_transcript_named "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-a.jsonl" titel-A
   make_transcript_named "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-b.jsonl" titel-B
-  joined="$(printf 'S\td-1\t1\tp\tExecuting\t10\topus\tt\tsid-a\nS\td-2\t2\tp\tExecuting\t10\topus\tt\tsid-b\n')"
+  joined="$(printf 'S\td-1\t1\tp\tbusy\t10\topus\tt\tsid-a\nS\td-2\t2\tp\tbusy\t10\topus\tt\tsid-b\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles" _ "$joined"
   [[ "${lines[0]}" == *$'\t'"titel-A" ]]
   [[ "${lines[1]}" == *$'\t'"titel-B" ]]
@@ -231,14 +215,14 @@ JSON
 
 @test "cr_resolve_titles does not leak a title onto a row without a transcript" {
   make_transcript_named "${CR_PROJECTS_DIR}/-Users-x-alpha/sid-a.jsonl" titel-A
-  joined="$(printf 'S\td-1\t1\tp\tExecuting\t10\topus\tt\tsid-a\nS\td-2\t2\tp\tExecuting\t10\topus\tt\tsid-fehlt\n')"
+  joined="$(printf 'S\td-1\t1\tp\tbusy\t10\topus\tt\tsid-a\nS\td-2\t2\tp\tbusy\t10\topus\tt\tsid-fehlt\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles" _ "$joined"
   [[ "${lines[0]}" == *$'\t'"titel-A" ]]
   [[ "${lines[1]}" == *$'\t' ]]
 }
 
-@test "cr_resolve_titles degrades to the project when abtop reports no session id" {
-  joined="$(printf 'S\td-1\t1\tproj\tExecuting\t10\topus\tt\t\n')"
+@test "cr_resolve_titles degrades to the project when there is no session id" {
+  joined="$(printf 'S\td-1\t1\tproj\tbusy\t10\topus\tt\t\n')"
   run bash -c "source '$LIB'; printf '%s\n' \"\$1\" | cr_resolve_titles | cr_format_rows" _ "$joined"
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" == *"proj #1"* ]]
@@ -297,14 +281,7 @@ JSON
   pid="$(cr_make_session live2)"
   sid="sid-ai-e2e"
   make_ai_transcript "${CR_PROJECTS_DIR}/-Users-x-beta/${sid}.jsonl" "MSM offene Aufgaben"
-  fixture="${BATS_TEST_TMPDIR}/abtop2.json"
-  cat > "$fixture" <<JSON
-{ "sessions": [
-  { "agent_cli":"claude","pid":${pid},"session_id":"${sid}","project_name":"liveproj",
-    "status":"Idle","model":"opus","context_percent":5,"current_task":"alive" }
-] }
-JSON
-  export ABTOP_FIXTURE="$fixture"
+  a_claude "$pid" liveproj idle "$sid"
   source "${REPO_ROOT}/lib/claude-remote-lib.sh"
   run cr_menu_lines
   [ "$status" -eq 0 ]

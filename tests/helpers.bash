@@ -15,7 +15,8 @@ cr_setup() {
   # teardowns end servers with, resolved before the stub dir goes onto PATH below.
   CR_SOCKET_FILE="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/${CR_SOCKET}"
   CR_REAL_TMUX="$(command -v tmux)"
-  export CR_ABTOP="${REPO_ROOT}/tests/fixtures/abtop-stub"
+  export CR_AGENTS="${REPO_ROOT}/tests/fixtures/agents-stub"
+  unset AGENTS_FIXTURE
   # Isolate the transcript lookup too: without this, any test driving the menu or --list
   # probes the developer's real ~/.claude/projects (~100 dirs). Harmless only as long
   # as no fixture carries a session_id — pin it here rather than per test file.
@@ -153,16 +154,60 @@ cr_make_session() {
   ${CR_TMUX} display-message -p -t "$name" '#{pane_pid}'
 }
 
-# Put a spy in abtop's place: it leaves "$ABTOP_SPY_MARK" behind when called and fails
-# like a missing abtop. The menu and --attach always query abtop, so a run that reached
+# Put a spy in the place of `claude agents --json`: it leaves "$AGENTS_SPY_MARK" behind when
+# called, and fails. The menu and --attach always ask for the report, so a run that reached
 # either leaves the mark.
-cr_abtop_spy() {
-  local spy="$BATS_TEST_TMPDIR/abtop-spy"
-  export ABTOP_SPY_MARK="$spy.called"
-  printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$ABTOP_SPY_MARK" >"$spy"
-  chmod +x "$spy"
-  export CR_ABTOP="$spy"
+cr_agents_spy() {
+  export AGENTS_SPY_MARK="$BATS_TEST_TMPDIR/agents-spy.called"
+  CR_AGENTS="$(stub agents-spy "touch '$AGENTS_SPY_MARK'; exit 1")"
+  export CR_AGENTS
 }
+
+# --- the running claudes, as `claude agents --json` reports them ---------------------------
+
+# no_claude: it reports that none is running. (Without this or a_claude it fails.)
+no_claude() {
+  export AGENTS_FIXTURE="$BATS_TEST_TMPDIR/agents.json"
+  echo '[]' >"$AGENTS_FIXTURE"
+}
+
+# a_claude <pid> [<project> [<status> [<session id> [<waits for>]]]]: it reports this one as
+# well, by default an idle one in "Projects" without a session id.
+a_claude() {
+  [ -n "${AGENTS_FIXTURE:-}" ] || no_claude
+  local all
+  all="$(jq --argjson pid "$1" --arg cwd "/x/${2:-Projects}" --arg status "${3:-idle}" --arg sid "${4:-}" --arg for "${5:-}" '
+    . + [{pid: $pid, cwd: $cwd, kind: "interactive", startedAt: 1, status: $status}
+      + (if $sid == "" then {} else {sessionId: $sid} end)
+      + (if $for == "" then {} else {waitingFor: $for} end)]' "$AGENTS_FIXTURE")" || return 1
+  printf '%s\n' "$all" >"$AGENTS_FIXTURE"
+}
+
+# claudes <pid>…: it reports these, idle ones in "Projects", and no other. A pid no pane carries
+# stands for a claude running outside claude-remote — given a $FAKE_PS_DIR/<pid>.lstart,
+# without which it counts as ended and is not listed.
+claudes() {
+  local pid
+  no_claude
+  for pid in "$@"; do a_claude "$pid"; done
+}
+
+# transcript <session id> <line>…: that session's transcript, anew, oldest line first, from
+# the lines turn and result make or any other.
+transcript() {
+  mkdir -p "$CR_PROJECTS_DIR/demo"
+  printf '%s\n' "${@:2}" >"$CR_PROJECTS_DIR/demo/$1.jsonl"
+}
+# turn <model> <tokens> [<block>]: an answer of claude, message id m1, to a request that long.
+turn() {
+  jq -nc --arg model "$1" --argjson tokens "$2" --argjson block "${3:-null}" '
+    {type: "assistant", isSidechain: false, message: {id: "m1", model: $model, role: "assistant",
+      content: [$block | values], usage: {input_tokens: $tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 7}}}'
+}
+# tool <id> <name> <input>: the block in an answer that calls a tool; result <id>: the line
+# that says it is done.
+tool() { jq -nc --arg id "$1" --arg name "$2" --argjson input "$3" '{type: "tool_use", id: $id, name: $name, input: $input}'; }
+result() { jq -nc --arg id "$1" '{type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: $id, content: "done"}]}}'; }
 
 # Write an executable stub into the per-test bin dir and echo its path.
 # Usage: export CR_PGREP="$(stub pgrep 'echo 12345')"
@@ -186,14 +231,15 @@ exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
 }
 
 # one_session: one attachable session, tmux name Projects-1, shown as ABC-123 (so it is
-# entry 1 of the numbered menu and the new session entry 2), and an attach_spy.
+# entry 1 of the numbered menu and the new session entry 2), with 5% of opus' context used,
+# and an attach_spy.
 one_session() {
   local pid
   pid="$(cr_make_session Projects-1)"
   $CR_TMUX select-pane -t Projects-1 -T '✳ ABC-123'
-  printf '{ "sessions": [{ "agent_cli":"claude","pid":%s,"project_name":"Projects","status":"Waiting","model":"opus","context_percent":5,"current_task":"waiting" }] }\n' \
-    "$pid" >"$BATS_TEST_TMPDIR/abtop.json"
-  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/abtop.json"
+  claudes
+  a_claude "$pid" Projects idle sid-one
+  transcript sid-one "$(turn claude-opus-5-5 50000)"
   attach_spy
 }
 
