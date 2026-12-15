@@ -1503,6 +1503,12 @@ _cr_restart_run() {
     return 1
   fi
   _cr_restart_agent_loaded || return 1
+  # Loaded is not enough: the agent may start an app that is gone or broken, and then no
+  # server comes back, neither for the sessions nor for a later --restore.
+  if [ -f "$CR_ANCHOR_PLIST" ] && ! _cr_anchor_app_works; then
+    echo "Die Anchor-App läuft nicht – ohne sie käme kein neuer Server hoch. Am Mac install.sh erneut ausführen, nach einer Minute noch einmal versuchen. Neustart abgebrochen, es wurde nichts beendet."
+    return 1
+  fi
   _cr_restart_hint "$file"
   if report="$(_cr_restart_report_file "$file")"; then
     echo "Bericht: $report"

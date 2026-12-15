@@ -362,6 +362,21 @@ $CR_TMUX new-session -d -s _cr_anchor')"
   [ "$(cat "$BATS_TEST_TMPDIR/lc.argv")" = "print $agent"$'\n'"kickstart -k $agent" ]
 }
 
+@test "execute refuses and stops nothing when the anchor app could not bring a server back" {
+  # The agent is loaded, and that used to be enough: the server was ended, its app did not
+  # start, and no server came back for the restore either.
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  old=$(cr_server_pid)
+  row proj-11 "$GONE" /tmp ok "" S1 idle "" "" >"$f"
+  for app in no-app script-fails; do
+    agent_installed loaded "$app"
+    run cr_restart_execute "$f"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Anchor-App"*"install.sh"*"es wurde nichts beendet"* ]]
+    [ "$(cr_server_pid)" = "$old" ]
+  done
+}
+
 @test "execute refuses and stops nothing when the anchor agent is not loaded" {
   # Without the agent nothing could ever birth the new server, so this must be found
   # out before the stop, not after every session is gone.
