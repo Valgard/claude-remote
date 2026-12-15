@@ -58,6 +58,34 @@ teardown() { cr_teardown; }
   done
 }
 
+# run_install: the real install.sh against a home of its own, without a compiler (so it
+# builds and signs nothing) and with the launchctl of the test.
+run_install() {
+  mkdir -p "$BATS_TEST_TMPDIR/home"
+  run env HOME="$BATS_TEST_TMPDIR/home" CR_CLANG=/nicht/da "$CR_REPO/install.sh"
+}
+
+@test "install.sh enables the anchor's agent and loads it, also when the old one lingers" {
+  # bootout returns before launchd has let go of the old one, so the first load may fail.
+  stub launchctl "echo \"\$1\" >>'$BATS_TEST_TMPDIR/calls'
+[ \"\$1\" != bootstrap ] || [ \"\$(grep -c bootstrap '$BATS_TEST_TMPDIR/calls')\" -gt 1 ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }" >/dev/null
+  run_install
+  [ "$status" -eq 0 ]
+  [ "$(tr '\n' ' ' <"$BATS_TEST_TMPDIR/calls")" = "bootout enable bootstrap bootstrap " ]
+  [[ "$output" != *"nicht laden"* ]]
+  [ -f "$CR_ANCHOR_PLIST" ]
+  [ -L "$BATS_TEST_TMPDIR/home/.local/bin/claude-remote-pick" ]
+}
+
+@test "install.sh says so when the anchor's agent cannot be loaded" {
+  stub launchctl "[ \"\$1\" != bootstrap ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }" >/dev/null
+  stub sleep : >/dev/null
+  run_install
+  [ "$status" -eq 0 ] # the rest is installed
+  [[ "$output" == *"Anchor-Agent ließ sich nicht laden: Bootstrap failed: 5"* ]]
+  [[ "$output" == *"Installed claude-remote"* ]]
+}
+
 @test "sign-tmux machinery is gone" {
   [ ! -e "${CR_REPO}/bin/cr-sign-tmux" ]
   ! grep -q "sign-tmux" "${CR_REPO}/Makefile"

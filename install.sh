@@ -85,7 +85,22 @@ if command -v launchctl >/dev/null 2>&1; then
   mkdir -p "$(dirname "$AGENT_PLIST")"
   cr_anchor_plist "$AGENT_LABEL" "$AGENT_PROG_A" "$AGENT_PROG_B" "$AGENT_INTERVAL" >"$AGENT_PLIST"
   launchctl bootout "gui/$(id -u)/${AGENT_LABEL}" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST" 2>/dev/null || true
+  # A disabled agent stays disabled across boots, and bootstrap refuses it (launchctl(1)).
+  launchctl enable "gui/$(id -u)/${AGENT_LABEL}" 2>/dev/null || true
+  # bootout returns before launchd has let go of the old agent, so loading the new one may
+  # take a few tries. Without the agent there is no anchor, so a failure has to be seen.
+  AGENT_ERR="" AGENT_LOADED=0
+  for _ in 1 2 3 4 5; do
+    if AGENT_ERR="$(launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST" 2>&1)"; then
+      AGENT_LOADED=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$AGENT_LOADED" -eq 0 ]; then
+    echo "⚠️  Der Anchor-Agent ließ sich nicht laden: ${AGENT_ERR##*$'\n'}"
+    echo "    Ohne ihn startet der Anchor nicht. install.sh am Mac angemeldet noch einmal ausführen."
+  fi
 fi
 
 cat <<EOF
