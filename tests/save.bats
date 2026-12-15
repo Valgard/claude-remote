@@ -402,6 +402,20 @@ abtop_fixture() {
   [ "$status" -ne 0 ]
 }
 
+@test "--restore with an empty file name restores nothing, rather than the save" {
+  # `--restore "$snap"` with $snap unset: taken for "no file", it would bring back a save
+  # that may be weeks old.
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  mkdir -p "$(dirname "$CR_SAVE_FILE")"
+  row proj-11 11 /tmp ok "" S1 idle "" "" "" >"$CR_SAVE_FILE"
+  for bin in claude-remote claude-remote-pick; do
+    run env -u TMUX "$bin" --restore ""
+    [ "$status" -eq 1 ]
+    grep -qF 'Der Name der Snapshot-Datei ist leer' <<<"$output"
+  done
+  [ "$($CR_TMUX list-sessions -F '#{session_name}' | grep -c '^proj-')" -eq 0 ]
+}
+
 @test "--restore with an unreadable file says so and starts nothing" {
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
   row proj-11 11 /tmp ok "" S1 idle "" "" "" >"$f"

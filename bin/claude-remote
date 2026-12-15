@@ -66,7 +66,7 @@ for arg in "$@"; do
     --list) cr_menu_lines || true ;;
     --restart) cr_restart_interactive || rc=$? ;;
     --save) cr_save_sessions || rc=$? ;;
-    --restore) cr_restore_saved "${2:-}" || rc=$? ;;
+    --restore) cr_restore_saved "${@:2}" || rc=$? ;;
   esac
   exit "$rc"
 done

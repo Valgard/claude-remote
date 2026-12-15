@@ -89,7 +89,7 @@ fi
 # (see cr_restore_saved).
 if [ "${1:-}" = "--restore" ]; then
   alone 2 "höchstens mit einer Snapshot-Datei" "$@"
-  cr_restore_saved "${2:-}"
+  cr_restore_saved "${@:2}"
   exit $?
 fi
 

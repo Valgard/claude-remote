@@ -1547,7 +1547,9 @@ _cr_await_anchor() {
 # ($CR_SAVE_FILE) and first says when that was taken, because a save forgotten for weeks
 # restores just as willingly; with <file> (a restart snapshot, the retry path, or a
 # `.prev`) it restores that file. A missing or unreadable file is refused with nothing
-# started. Both forms restore into the anchor server only and wait for it
+# started, and so is an empty name: callers pass on exactly what they were given, so that
+# `--restore "$snap"` with $snap unset is not taken for "no file" and the save restored.
+# Both forms restore into the anchor server only and wait for it
 # (_cr_await_anchor). When none came, it names the way on: a server without the anchor
 # is replaced with --restart (through the anchor; it brings back that server's
 # restorable sessions and names the others before asking), no server at all after the
@@ -1560,6 +1562,10 @@ cr_restore_saved() (
   # Two locals: bash expands every word of one `local` before it assigns any.
   local given=${1:-}
   local file=${given:-$CR_SAVE_FILE} rc=0
+  if [ "$#" -gt 0 ] && [ -z "$given" ]; then
+    echo "Der Name der Snapshot-Datei ist leer – es wurde nichts wiederhergestellt. Den gespeicherten Stand holt claude-remote --restore ohne Datei zurück."
+    return 1
+  fi
   if [ ! -f "$file" ] || [ ! -r "$file" ]; then
     if [ -z "$given" ]; then
       echo "Kein gespeicherter Stand unter $file – zuerst claude-remote --save."
