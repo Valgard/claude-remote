@@ -25,7 +25,7 @@ sessions() { $CR_TMUX list-sessions -F '#{session_name}'; }
   cd "$BATS_TEST_TMPDIR/proj"
   run claude-remote </dev/null
   [ "$status" -eq 0 ]
-  [[ "$(cat "$ATTACH_LOG")" =~ ^attach\ -t\ proj-[0-9]+$ ]]
+  [[ "$(cat "$ATTACH_LOG")" =~ ^attach\ -t\ =proj-[0-9]+$ ]]
   [[ "$output" != *"Claude-Sessions:"* ]]
 }
 
@@ -50,7 +50,7 @@ sessions() { $CR_TMUX list-sessions -F '#{session_name}'; }
     rm -f "$ATTACH_LOG"
     run claude-remote "$flag" ABC-123 </dev/null
     [ "$status" -eq 0 ]
-    [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+    [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
   done
   [ "$(sessions)" = "Projects-1" ]
 }
@@ -185,7 +185,7 @@ sessions() { $CR_TMUX list-sessions -F '#{session_name}'; }
   export ATTACH_RC=1
   run claude-remote-pick <<<$'1\nq'
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
   [ "$(grep -c 'Claude-Sessions:' <<<"$output")" -eq 2 ]
 }
 

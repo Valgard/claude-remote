@@ -247,7 +247,7 @@ two_sessions() {
   two_sessions
   run claude-remote-pick --attach ABC-123 </dev/null
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
 }
 
 @test "--attach returns to the shell after the detach, not to the menu" {
@@ -275,21 +275,21 @@ two_sessions() {
   export ATTACH_RC=1
   run claude-remote-pick --attach ABC-123 </dev/null
   [ "$status" -eq 1 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
 }
 
 @test "-a is the short form of --attach" {
   two_sessions
   run claude-remote-pick -a ipad_drawing </dev/null
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-2" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-2" ]
 }
 
 @test "--attach accepts the exact tmux session name" {
   two_sessions
   run claude-remote-pick --attach Projects-2 </dev/null
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-2" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-2" ]
 }
 
 @test "--attach arms the post-exit capture of the session it attaches" {
@@ -480,7 +480,7 @@ exec cat '$ABTOP_FIXTURE'")"
   unset ABTOP_FIXTURE # the abtop stub now fails
   run claude-remote-pick --attach proj-1 </dev/null
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t proj-1" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =proj-1" ]
   [[ "$output" == *"abtop nicht verfügbar"* ]]
 }
 

@@ -297,21 +297,21 @@ cr_launch() {
     $CR_TMUX new-session -d -s "$tmp" -- claude "$@" || return 1
   fi
   # shellcheck disable=SC2086
-  pid="$($CR_TMUX display-message -p -t "$tmp" '#{pane_pid}')" || return 1
+  pid="$($CR_TMUX display-message -p -t "=$tmp:" '#{pane_pid}')" || return 1
   if [ -z "$pid" ]; then
     # shellcheck disable=SC2086
-    $CR_TMUX kill-session -t "$tmp" 2>/dev/null
+    $CR_TMUX kill-session -t "=$tmp" 2>/dev/null
     echo "claude-remote: could not determine claude pid (session exited early?)" >&2
     return 1
   fi
   final="${name}-${pid}"
   # shellcheck disable=SC2086
-  $CR_TMUX rename-session -t "$tmp" "$final" || return 1
+  $CR_TMUX rename-session -t "=$tmp" "$final" || return 1
   # Hide tmux's status line for our sessions — Claude's full-screen TUI uses the
   # whole height; the row is pure overhead (toggle back with Prefix+S). Cosmetic,
   # so don't fail the launch if it doesn't take.
   # shellcheck disable=SC2086
-  $CR_TMUX set-option -t "$final" status off 2>/dev/null || true
+  $CR_TMUX set-option -t "=$final:" status off 2>/dev/null || true
   cr_configure_exit_capture "$final"
   if [ "$attach" -eq 1 ]; then
     # The attach's status is not the launch's: the session exists either way, and the
@@ -420,23 +420,26 @@ cr_configure_exit_capture() {
   buf="$(cr_exit_buf "$session")"
   mkdir -p "$(cr_exit_dir)" 2>/dev/null || true
   # shellcheck disable=SC2086
-  $CR_TMUX set-option -w -t "$session" remain-on-exit on 2>/dev/null || true
+  $CR_TMUX set-option -w -t "=$session:" remain-on-exit on 2>/dev/null || true
   # shellcheck disable=SC2086
-  $CR_TMUX set-hook -t "$session" pane-died "capture-pane -b '$buf' -S - -E -" 2>/dev/null || true
+  $CR_TMUX set-hook -t "=$session:" pane-died "capture-pane -b '$buf' -S - -E -" 2>/dev/null || true
   # shellcheck disable=SC2086
-  $CR_TMUX set-hook -a -t "$session" pane-died "save-buffer -b '$buf' '$file'" 2>/dev/null || true
+  $CR_TMUX set-hook -a -t "=$session:" pane-died "save-buffer -b '$buf' '$file'" 2>/dev/null || true
   # shellcheck disable=SC2086
-  $CR_TMUX set-hook -a -t "$session" pane-died "delete-buffer -b '$buf'" 2>/dev/null || true
+  $CR_TMUX set-hook -a -t "=$session:" pane-died "delete-buffer -b '$buf'" 2>/dev/null || true
   # shellcheck disable=SC2086
-  $CR_TMUX set-hook -a -t "$session" pane-died "kill-session -t '$session'" 2>/dev/null || true
+  $CR_TMUX set-hook -a -t "=$session:" pane-died "kill-session -t '=$session'" 2>/dev/null || true
 }
 
 # cr_attach <session>: attach to <session>. Deliberately NOT exec'd — the caller
 # (the wrapper, --attach, or the picker loop / its new-session subshell) must regain
 # control afterwards to drain Claude's post-exit output and, in the picker, redraw.
+# `=`, here and wherever a session is addressed (`=name:` where tmux wants a window or a
+# pane): without it tmux takes a name that no session has for the beginning of one, and
+# names end in a pid, so an ended demo-1234 would stand for a running demo-12345.
 cr_attach() {
   # shellcheck disable=SC2086
-  $CR_TMUX attach -t "$1"
+  $CR_TMUX attach -t "=$1"
 }
 
 # cr_pause: wait for Enter, so that what was just printed can be read before the next
@@ -510,7 +513,7 @@ cr_kill_session() {
   [ -n "$session" ] || return 1
   [ "$session" = "$CR_ANCHOR" ] && return 1
   # shellcheck disable=SC2086
-  $CR_TMUX kill-session -t "$session" || return 1
+  $CR_TMUX kill-session -t "=$session" || return 1
   rm -f "$(cr_exit_file "$session")" 2>/dev/null
   return 0
 }

@@ -241,7 +241,7 @@ entries() { screen | grep -o 'Titel [a-z]*' | tr '\n' ' '; }
   [ "$(entries)" = 'Titel drei Titel zwei Titel eins ' ]
   keys Enter
   cr_await 5 test -s "$ATTACH_LOG"
-  [ "$(cat "$ATTACH_LOG")" = "attach -t s-zwei" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =s-zwei" ]
 }
 
 @test "fzf menu: the cursor stays on its session when others came and went meanwhile" {
@@ -263,7 +263,7 @@ entries() { screen | grep -o 'Titel [a-z]*' | tr '\n' ' '; }
     keys Enter
     if [ "$at" = zwei ]; then
       cr_await 5 test -s "$ATTACH_LOG"
-      [ "$(cat "$ATTACH_LOG")" = "attach -t s-zwei" ]
+      [ "$(cat "$ATTACH_LOG")" = "attach -t =s-zwei" ]
     else
       cr_await 5 shows 'Verzeichnis (leer ='
     fi
@@ -285,7 +285,43 @@ entries() { screen | grep -o 'Titel [a-z]*' | tr '\n' ' '; }
   [ "$(entries)" = 'Titel drei Titel zwei Titel eins ' ]
   keys Enter
   cr_await 5 test -s "$ATTACH_LOG"
-  [ "$(cat "$ATTACH_LOG")" = "attach -t s-zwei" ] # which tmux then refuses
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =s-zwei" ] # which tmux then refuses
+}
+
+@test "fzf menu: an ended session's line reaches no other whose name begins like it" {
+  need_fzf
+  cr_make_session demo-12345 >/dev/null
+  sleep 1.1
+  cr_make_session demo-1234 >/dev/null # on top, as the newer one
+  main_tmux select-pane -t =demo-1234: -T '✳ Alt'
+  main_tmux select-pane -t =demo-12345: -T '✳ Jung'
+  export CR_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET" CR_ABTOP=false
+  on_terminal 'unset TMUX; claude-remote --pick'
+  cr_await 5 shows 'reduzierte Anzeige'
+  main_tmux kill-session -t =demo-1234
+  keys C-x
+  cr_await 5 shows 'beenden? [j/N]'
+  keys j Enter
+  cr_await 5 shows 'Konnte demo-1234 nicht beenden'
+  main_tmux has-session -t =demo-12345
+}
+
+@test "fzf menu: tmux not answering marks no session as ended" {
+  need_fzf
+  three_sessions
+  slow_abtop 1
+  # From abtop's answer on, tmux fails.
+  export CR_TMUX="$(stub tmux-tired "[ ! -e '$BATS_TEST_TMPDIR/tired' ] || { echo 'server busy' >&2; exit 1; }
+exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
+  real="$CR_ABTOP"
+  export CR_ABTOP="$(stub abtop-then "'$real' \"\$@\"; touch '$BATS_TEST_TMPDIR/tired'")"
+  on_terminal 'claude-remote --pick'
+  cr_await 2 shows 'Titel eins'
+  gone() { ! shows 'Status wird geladen'; }
+  cr_await 8 gone
+  shows 'Titel eins'
+  run shows 'beendet'
+  [ "$status" -ne 0 ]
 }
 
 @test "fzf menu: while a search is typed the entries stay as they are" {
@@ -317,8 +353,8 @@ entries() { screen | grep -o 'Titel [a-z]*' | tr '\n' ' '; }
     keys Enter
     cr_await 5 test -s "$ATTACH_LOG"
     case $search in
-      umbau) [ "$(cat "$ATTACH_LOG")" = "attach -t ab" ] ;;
-      *) [ "$(cat "$ATTACH_LOG")" = "attach -t projects-111" ] ;;
+      umbau) [ "$(cat "$ATTACH_LOG")" = "attach -t =ab" ] ;;
+      *) [ "$(cat "$ATTACH_LOG")" = "attach -t =projects-111" ] ;;
     esac
     $UI_TMUX kill-session -t ui
   done
@@ -419,7 +455,7 @@ entries() { screen | grep -o 'Titel [a-z]*' | tr '\n' ' '; }
   [ "$(entries)" = 'Titel eins ' ]
   keys Enter
   cr_await 5 test -s "$ATTACH_LOG"
-  [ "$(cat "$ATTACH_LOG")" = "attach -t s-eins" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =s-eins" ]
 }
 
 @test "fzf menu: an entry can be chosen before abtop has answered, and abtop ends then" {
@@ -656,7 +692,7 @@ ends_without_terminal() {
   cr_await 5 shows 'Auswahl:'
   keys 1 Enter
   cr_await 5 test -s "$ATTACH_LOG"
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
   [ "$($UI_TMUX display-message -p -t ui '#{alternate_on}#{mouse_any_flag}')" = 00 ]
 }
 
@@ -685,7 +721,7 @@ ends_without_terminal() {
   cr_await 5 shows 'ABC-123'
   keys Enter
   cr_await 5 test -s "$ATTACH_LOG"
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
 }
 
 @test "fzf menu: every key is named on an 80-column terminal" {

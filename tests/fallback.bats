@@ -40,7 +40,7 @@ JSON
   attach_spy
   run claude-remote --attach lebt </dev/null
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t lebt" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =lebt" ]
   [[ "$output" == *"(abtop sieht keine Session — nur Titel und Namen aus tmux durchsucht)"* ]]
 }
 
@@ -63,7 +63,7 @@ JSON
   export CR_ABTOP="$(stub abtop-slow 'exec sleep 60')" CR_ABTOP_TIMEOUT=1
   run claude-remote --attach lebt </dev/null
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t lebt" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =lebt" ]
   [[ "$output" == *"(abtop braucht länger als 1 s — nur Titel und Namen aus tmux durchsucht)"* ]]
 }
 
@@ -102,7 +102,7 @@ JSON
   export CR_ABTOP=false
   run claude-remote --attach ABC-123 </dev/null
   [ "$status" -eq 0 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
   [[ "$output" == *"nur Titel und Namen aus tmux durchsucht"* ]]
   # Part of a title is no attach, but the menu on the candidates, as with abtop. The title as
   # the list shows it, with the tmux name behind it, is not a title.

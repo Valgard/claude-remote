@@ -41,3 +41,30 @@ teardown() { cr_teardown; }
   run cr_kill_session ""
   [ "$status" -ne 0 ]
 }
+
+# --- a name that another one begins with ------------------------------------------------
+
+# tmux takes a target that no session has for the beginning of a name. Names end in a pid,
+# so an ended demo-1234 would stand for a running demo-12345.
+
+@test "cr_kill_session ends no session whose name merely begins like the ended one" {
+  source "${REPO_ROOT}/lib/claude-remote-lib.sh"
+  cr_make_session demo-12345 >/dev/null
+  run cr_kill_session demo-1234
+  [ "$status" -ne 0 ]
+  $CR_TMUX has-session -t =demo-12345
+}
+
+@test "cr_reattach neither attaches nor arms a session whose name merely begins like it" {
+  source "${REPO_ROOT}/lib/claude-remote-lib.sh"
+  cr_make_session demo-12345 >/dev/null
+  run cr_reattach demo-1234 0
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"can't find session"* ]]
+  [ -z "$($CR_TMUX show-options -wqv -t =demo-12345: remain-on-exit)" ]
+  [ -z "$($CR_TMUX show-hooks -w -t =demo-12345: | grep pane-died || true)" ]
+  # And the one it means is armed.
+  cr_configure_exit_capture demo-12345
+  [ "$($CR_TMUX show-options -wqv -t =demo-12345: remain-on-exit)" = on ]
+  $CR_TMUX show-hooks -w -t =demo-12345: | grep pane-died | grep -qE 'kill-session -t "?=demo-12345"?$'
+}

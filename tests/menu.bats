@@ -27,7 +27,7 @@ menus_drawn() { grep -c 'Claude-Sessions:' <<<"$output"; }
   run claude-remote-pick <<<$'2\nvorhanden\nq'
   [ "$status" -eq 0 ]
   [ "$(start_dir vorhanden)" = "$(cd "$CR_NEW_DIR/vorhanden" && pwd -P)" ]
-  [[ "$(cat "$ATTACH_LOG")" =~ ^attach\ -t\ vorhanden-[0-9]+$ ]]
+  [[ "$(cat "$ATTACH_LOG")" =~ ^attach\ -t\ =vorhanden-[0-9]+$ ]]
   [ "$(menus_drawn)" -eq 2 ]
 }
 
@@ -129,7 +129,7 @@ need_sandbox() {
   run no_files /bin/bash "$REPO_ROOT/bin/claude-remote-pick" <<<$'1\nq'
   [ "$status" -eq 0 ]
   [ "$(grep -c 'ABC-123' <<<"$output")" -eq 2 ]
-  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t =Projects-1" ]
   [[ "$output" != *"temp"* ]]
 }
 
