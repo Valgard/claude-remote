@@ -209,6 +209,17 @@ abtop_fixture() {
   grep -qE '^  . Projects #999992 .* —$' <<<"$output"
 }
 
+@test "a save says when abtop was too slow to name the sessions outside claude-remote" {
+  # Without a word "1 von 1" reads as complete, right before a restart of the Mac.
+  $CR_TMUX new-session -d -s "$CR_ANCHOR"
+  restorable "$(cr_make_session proj-1)" S1
+  export CR_ABTOP="$(stub abtop-slow 'exec sleep 60')" CR_ABTOP_TIMEOUT=1
+  run env -u TMUX claude-remote --save
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"abtop braucht länger als 1 s"*"ohne claude-remote nicht geprüft"* ]]
+  [ -s "$CR_SAVE_FILE" ]
+}
+
 @test "a refused save lists the sessions outside claude-remote too" {
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
   abtop_fixture 999991

@@ -57,6 +57,16 @@ JSON
   [[ "$stderr" == *"abtop sieht keine Session"* ]]
 }
 
+@test "--attach finds a tmux name when abtop takes too long, and says why only those" {
+  cr_make_session lebt >/dev/null
+  attach_spy
+  export CR_ABTOP="$(stub abtop-slow 'exec sleep 60')" CR_ABTOP_TIMEOUT=1
+  run claude-remote --attach lebt </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t lebt" ]
+  [[ "$output" == *"(abtop braucht länger als 1 s — nur tmux-Namen durchsucht)"* ]]
+}
+
 @test "--list stays empty when abtop sees no session and no pane runs claude" {
   $CR_TMUX new-session -d -s shell -- sh
   printf '{ "sessions": [] }' >"$BATS_TEST_TMPDIR/none.json"

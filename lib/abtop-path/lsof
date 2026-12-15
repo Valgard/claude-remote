@@ -1,0 +1,5 @@
+#!/bin/sh
+# An lsof that finds nothing, first on the PATH of abtop only (_cr_abtop_rows). abtop asks
+# lsof which processes listen on a port, which no menu of ours shows, and the real one was
+# seen to hang inside the kernel for two minutes while an iPad waited for its menu.
+exit 0

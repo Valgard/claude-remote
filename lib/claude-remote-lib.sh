@@ -50,6 +50,16 @@ _cr_seconds_seam() {
 # direnv's complaint on screen before claude's TUI covers it.
 _cr_seconds_seam CR_DIRENV_TIMEOUT 30
 _cr_seconds_seam CR_DIRENV_HOLD 15
+# How long the menu waits for abtop before it shows the plain tmux list (0: no limit).
+# Reading the transcripts of 17 sessions took it 3 to 13 s, depending on the load, and a
+# limit inside that range would cut off an abtop that is about to answer.
+_cr_seconds_seam CR_ABTOP_TIMEOUT 20
+# This file's directory, absolute, since the picker changes directories later on.
+case ${BASH_SOURCE[0]} in
+  /*) _CR_LIB_DIR=${BASH_SOURCE[0]%/*} ;;
+  */*) _CR_LIB_DIR=$PWD/${BASH_SOURCE[0]%/*} ;;
+  *) _CR_LIB_DIR=$PWD ;;
+esac
 # Claude Code writes its session title into the terminal title, prefixed with a
 # status glyph (U+2733 + space), and uses a fixed placeholder while no title is
 # set. Both are Claude Code's format, not ours — hence the seams: if either ever
@@ -1648,7 +1658,14 @@ cr_save_sessions() (
 # "17 von 17" alone would read as complete. Silent without abtop, which alone can see
 # them; `|| true` keeps that case from ending a caller under set -e and pipefail.
 _cr_save_outside_note() {
-  cr_session_rows 2>/dev/null | cr_footnote "nicht gespeichert, nicht wiederherstellbar" || true
+  local rows rc=0
+  rows="$(cr_session_rows 2>/dev/null)" || rc=$?
+  case $rc in
+    0) printf '%s\n' "$rows" | cr_footnote "nicht gespeichert, nicht wiederherstellbar" ;;
+    1) ;;
+    *) echo "($(_cr_abtop_problem "$rc") — Sessions ohne claude-remote nicht geprüft)" ;;
+  esac
+  return 0
 }
 
 # _cr_await_anchor: 0 once the anchor session exists, 1 when no server came within
@@ -1926,19 +1943,75 @@ cr_resolve_titles() {
 
 # cr_abtop_sessions -> TSV rows for claude sessions:
 #   pid \t project_name \t status \t context_percent \t model \t current_task \t session_id
-# Returns non-zero if abtop is missing or its output is not valid JSON.
+# Returns 1 if abtop is missing or its output is unusable (what jq misses in valid JSON goes
+# to stderr), 3 if it took longer than CR_ABTOP_TIMEOUT; abtop is ended then.
+# The time limit must not depend on abtop's end, nor on the end of its output: a process
+# that waits inside the kernel reacts to no signal, not even KILL. So the rows come line by
+# line from a process of their own (_cr_abtop_rows), which is simply left behind, and the
+# last line, not the end of the input, says that all is there.
 cr_abtop_sessions() {
-  local json
-  # shellcheck disable=SC2086
-  json="$($CR_ABTOP --json 2>/dev/null)" || return 1
-  printf '%s' "$json" | jq -e . >/dev/null 2>&1 || return 1
-  printf '%s' "$json" | jq -r '
+  # One more, since SECONDS counts whole ones: the first may be all but over.
+  local line pid="" rc=1 left end=$((SECONDS + CR_ABTOP_TIMEOUT + 1))
+  while :; do
+    if [ "$CR_ABTOP_TIMEOUT" -eq 0 ]; then
+      IFS= read -r line || break
+    else
+      # bash 3.2 returns 1 for a timeout as for the end of the input: the clock tells.
+      left=$((end - SECONDS))
+      if [ "$left" -le 0 ] || ! IFS= read -r -t "$left" line; then
+        [ "$SECONDS" -lt "$end" ] || rc=3
+        break
+      fi
+    fi
+    case $line in
+      P$'\t'*) pid=${line#*$'\t'} ;;
+      R$'\t'*) printf '%s\n' "${line#*$'\t'}" ;;
+      E$'\t'*) printf '%s\n' "${line#*$'\t'}" >&2 ;;
+      ok)
+        rc=0
+        break
+        ;;
+    esac
+  done < <(_cr_abtop_rows)
+  if [ "$rc" -eq 3 ] && [ -n "$pid" ]; then kill -9 "$pid" 2>/dev/null; fi
+  return "$rc"
+}
+
+# _cr_abtop_rows: cr_abtop_sessions' other half, one tagged line each: P abtop's pid, empty
+# once it has ended and the pid may be somebody else's, R a row, E an error of jq, and `ok` as the last line when the rows are complete. It may be
+# left behind, so neither it nor abtop may hold anything its caller waits for. That is more
+# than stderr: bash hands a subshell every descriptor it has open, e.g. the pipe of
+# cr_read_menu's `2> >(…)` as 63, so all of them are closed.
+_cr_abtop_rows() {
+  local fd
+  for fd in /dev/fd/*; do
+    fd=${fd##*/}
+    case $fd in
+      [012] | *[!0-9]*) ;;
+      *) eval "exec $fd>&-" ;;
+    esac
+  done 2>/dev/null
+  exec </dev/null 2>/dev/null
+  local json out filter='
     .sessions[]
     | select(.agent_cli == "claude")
     | [ (.pid|tostring), (.project_name // ""), (.status // ""),
         ((.context_percent // 0)|floor|tostring), (.model // ""),
         (.current_task // ""), (.session_id // "") ]
     | @tsv'
+  # Through sh, which says its pid and then becomes abtop. PATH: see abtop-path/lsof. Its
+  # `exec 4>&-` stands alone: redirected for the one command only, bash keeps a copy open.
+  # shellcheck disable=SC2016,SC2086 # $$ and $@ are that sh's; CR_ABTOP may hold arguments
+  { json="$(PATH="$_CR_LIB_DIR/abtop-path:$PATH" \
+    sh -c 'printf "P\t%s\n" "$$" >&4; exec 4>&-; exec "$@"' sh $CR_ABTOP --json)" || return 0; } 4>&1
+  printf 'P\t\n'
+  printf '%s' "$json" | jq -e . >/dev/null || return 0
+  if out="$(printf '%s' "$json" | jq -r "$filter")"; then
+    [ -z "$out" ] || printf '%s\n' "$out" | _cr_tag R
+    echo ok
+  else
+    printf '%s' "$json" | jq -r "$filter" 2>&1 >/dev/null | _cr_tag E
+  fi
 }
 
 # cr_pane_map -> "pane_pid<TAB>session_name" for every pane across all sessions.
@@ -2193,14 +2266,14 @@ cr_filter_menu() {
 
 # cr_session_rows -> the resolved S/N stream (cr_join + cr_resolve_titles) of the live
 # sessions; nothing when there is no claude session. Two statuses are the caller's cue for
-# the plain fallback: 1 exactly when cr_abtop_sessions fails (abtop missing or failing, or
-# its output unusable), 2 when abtop reports no session although a pane runs claude or a
-# session of ours exists. It does that, with exit 0 and no word, when the `ps` it relies on
-# does not work. The
-# explicit `return 0` keeps a downstream stage's status from being mistaken for either.
+# the plain fallback: cr_abtop_sessions' own 1 (abtop missing or failing, or its output
+# unusable) and 3 (it took too long), and 2 when abtop reports no session although a pane
+# runs claude or a session of ours exists. It does that, with exit 0 and no word, when the
+# `ps` it relies on does not work. The explicit `return 0` keeps a downstream stage's
+# status from being mistaken for one of them.
 cr_session_rows() {
   local abtop_rows
-  abtop_rows="$(cr_abtop_sessions)" || return 1
+  abtop_rows="$(cr_abtop_sessions)" || return
   if [ -z "$abtop_rows" ]; then
     # tmux asks the kernel, not ps. The pid in the name is cr_launch's: it finds a claude
     # whose process is called otherwise (the native installer names the file after its
@@ -2236,6 +2309,7 @@ _cr_untag() { LC_ALL=C sed -n "s/^$1"$'\t'"//p"; }
 _cr_abtop_problem() {
   case $1 in
     2) echo "abtop sieht keine Session" ;;
+    3) echo "abtop braucht länger als $CR_ABTOP_TIMEOUT s" ;;
     *) echo "abtop nicht verfügbar" ;;
   esac
 }
@@ -2262,7 +2336,7 @@ _cr_tagged_menu() {
 # jq, bash itself) joins the footnote: on the terminal fzf would cover it, and the list
 # would come up short or empty without a word. One tagged stream and not two files,
 # because a full disk refuses the files, and an empty menu then looks as if no session
-# were running. The anchor is asked last: abtop takes a second or two to answer.
+# were running. The anchor is asked last: abtop takes some seconds to answer.
 cr_read_menu() {
   local all
   # The errors are collected first: written while the entries are, a full buffer ends in the
