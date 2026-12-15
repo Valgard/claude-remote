@@ -429,32 +429,34 @@ cr_attach() {
   $CR_TMUX attach -t "$1"
 }
 
+# cr_pause: wait for Enter, so that what was just printed can be read before the next
+# full-screen draw covers it (fzf uses the alternate screen). Where nobody can read the
+# prompt, which goes to stderr, it does not wait. The answer is read from the controlling
+# terminal, NOT fd 0: after `tmux attach` returns over SSH, a read from fd 0 comes back
+# immediately (no genuine wait). That fits a terminal left non-blocking, on which bash 3.2
+# returns from a read at once and newer ones wait (measured); /dev/tty, opened anew, blocks.
+cr_pause() {
+  { [ -t 1 ] && [ -t 2 ]; } || return 0
+  printf 'Weiter mit Enter … ' >&2
+  read -r _ </dev/tty || true
+}
+
 # cr_attach_and_drain <session> <wait:0|1>: attach, then surface whatever Claude
 # printed after leaving its TUI (cr_drain_exit_output). Callers returning to the
-# picker's menu pass wait=1: pause for a keypress so that output survives the next
-# full-screen redraw (fzf uses the alternate screen). Callers returning to a shell
-# prompt (the wrapper, `--attach`) pass wait=0 — the output just
-# stays in the scrollback above the prompt. The prompt goes to stderr
-# and the read tolerates EOF, so piped/test stdin never hangs. Returns the attach's own
-# status, after the drain: tmux attach returns 0 on a detach and when the session ends
-# or is killed while attached, 1 when it cannot attach (no such session, or nested
-# inside a tmux client). `--attach` exits with it; cr_launch discards it, so a refused
+# picker's menu pass wait=1: pause (cr_pause) so that this output, or tmux's reason for a
+# failed attach, survives the next full-screen redraw. Callers returning to a shell
+# prompt (the wrapper, `--attach`) pass wait=0 — it just stays in the scrollback above the
+# prompt. Returns the attach's own status, after the drain: tmux attach returns 0 on a
+# detach and when the session ends or is killed while attached, 1 when it cannot attach (no
+# such session, or nested inside a tmux client) or the server ends under it. `--attach`
+# exits with it; cr_launch discards it, so a refused
 # attach cannot trip the wrapper's `set -e`.
 cr_attach_and_drain() {
-  local session="$1" wait="$2" rc=0
+  local session="$1" wait="$2" rc=0 said=0
   cr_attach "$session" || rc=$?
-  if cr_drain_exit_output "$session" && [ "$wait" -eq 1 ]; then
-    printf 'Weiter mit Enter … ' >&2
-    # Read the keypress from the controlling terminal, NOT fd 0. In the picker
-    # loop, after `tmux attach` returns over SSH, a read from fd 0 comes back
-    # immediately (no genuine wait) — whereas /dev/tty blocks for a real key.
-    # Fall back to fd 0 only when there is no controlling terminal (piped/tests).
-    if [ -e /dev/tty ]; then
-      read -r _ </dev/tty || true
-    else
-      read -r _ || true
-    fi
-  fi
+  [ "$rc" -eq 0 ] || said=1
+  if cr_drain_exit_output "$session"; then said=1; fi
+  if [ "$said" -eq 1 ] && [ "$wait" -eq 1 ]; then cr_pause; fi
   return "$rc"
 }
 

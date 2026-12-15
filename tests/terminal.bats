@@ -41,6 +41,74 @@ readable() {
   cr_await 5 shows 'Session>'
 }
 
+# --- the menu's messages ---------------------------------------------------------------
+
+@test "fzf menu: a mistyped path is said before the menu covers it" {
+  need_fzf
+  one_session
+  menu_open
+  new_session_in /gibt/es/nicht
+  readable 'Kein Verzeichnis: /gibt/es/nicht'
+}
+
+@test "fzf menu: a project that cannot be created is said before the menu covers it" {
+  need_fzf
+  one_session
+  chmod 500 "$CR_NEW_DIR" # as a full disk would refuse it
+  menu_open
+  new_session_in neu
+  cr_await 5 shows 'Anlegen? [j/N]'
+  keys j Enter
+  readable 'nicht anlegen'
+  [ "$(sessions)" = "Projects-1" ]
+}
+
+@test "fzf menu: a session that cannot be ended is said before the menu covers it" {
+  need_fzf
+  one_session
+  export CR_TMUX="$(stub tmux-nokill "[ \"\$1\" != kill-session ] || exit 1
+exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
+  menu_open
+  keys C-x
+  cr_await 5 shows 'Session Projects-1 beenden? [j/N]'
+  keys j Enter
+  readable 'Konnte Projects-1 nicht beenden'
+}
+
+@test "fzf menu: a launch that fails is said before the menu covers it" {
+  need_fzf
+  one_session
+  export CR_TMUX="$(stub tmux-nonew "[ \"\$1\" != new-session ] || { echo 'create session failed' >&2; exit 1; }
+exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
+  menu_open
+  new_session_in vorhanden
+  readable 'create session failed'
+}
+
+@test "fzf menu: an attach tmux refuses is said before the menu covers it" {
+  # The pane is inside tmux itself, so the real refusal is at hand; for an entry of the
+  # menu and for a new session alike.
+  need_fzf
+  one_session
+  export CR_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET"
+  menu_open
+  keys Enter
+  readable 'sessions should be nested with care'
+  new_session_in vorhanden
+  readable 'sessions should be nested with care'
+}
+
+@test "fzf menu: after a detach the menu is back without a key" {
+  need_fzf
+  one_session
+  menu_open
+  keys Enter
+  cr_await 5 test -s "$ATTACH_LOG"
+  cr_await 5 shows 'Session>'
+  run shows 'Weiter mit Enter'
+  [ "$status" -ne 0 ]
+}
+
 # --- fzf fails ---------------------------------------------------------------------------
 
 @test "fzf that cannot start gives way to the numbered menu, for good" {
@@ -70,6 +138,38 @@ readable() {
   for text in 'Zeile 1, die schon da war' 'Zeile 5, die schon da war' 'unknown option: --neu' 'Claude-Sessions:'; do
     screen | grep -qx "$text *"
   done
+}
+
+# menu_without_hangup <bash>: the menu with SIGHUP ignored, as it is while a restart runs,
+# and its pid in picker.pid. Through exec, so that it leads the terminal's session as an SSH
+# forced command does: the end of another leader would revoke the terminal, and a wait for
+# it end by itself.
+menu_without_hangup() {
+  on_terminal "echo \$\$ >'$BATS_TEST_TMPDIR/picker.pid'; trap '' HUP; exec $1 '$REPO_ROOT/bin/claude-remote' --pick"
+}
+# ends_without_terminal <seconds>: the terminal goes away; the picker must, too.
+ends_without_terminal() {
+  local pid
+  pid="$(cat "$BATS_TEST_TMPDIR/picker.pid")"
+  kill -0 "$pid"
+  $UI_TMUX kill-session -t ui
+  ended() { ! kill -0 "$pid" 2>/dev/null; }
+  cr_await "$1" ended || return 1 # spelled out: errexit is off where the caller has `||`
+  rm "$BATS_TEST_TMPDIR/picker.pid"
+}
+
+@test "the menu ends when its terminal is gone, also where the hangup was ignored" {
+  # fzf then fails, the numbered menu reads the end of the input, and bash 3.2 put the menu
+  # it could not print in front of the answer: an endless loop. fzf itself takes a while to
+  # give up on a dead terminal.
+  need_fzf
+  [ -x /bin/bash ] || skip "no /bin/bash"
+  one_session
+  menu_without_hangup /bin/bash
+  cr_await 10 shows '＋ neue Session'
+  new_session_in /gibt/es/nicht
+  cr_await 5 shows 'Weiter mit Enter'
+  ends_without_terminal 20
 }
 
 @test "fzf that dies on the spot leaves a numbered menu that can be typed into" {

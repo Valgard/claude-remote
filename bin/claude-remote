@@ -300,6 +300,9 @@ fi
 export CR_COLOR=1
 use_fzf=""
 if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then use_fzf=1; fi
+# covered: fzf's next draw would cover what was just printed, so let it be read first. The
+# numbered menu is printed below it.
+covered() { [ -z "$use_fzf" ] || cr_pause; }
 while true; do
   # Reap stale post-exit captures (drain no longer deletes, so several clients of
   # a multi-client session can each read it; old files are cleaned out of band).
@@ -357,6 +360,7 @@ while true; do
             j | J | y | Y)
               mkdir -p "$dir" || {
                 printf "Konnte %s nicht anlegen\n" "$dir" >&2
+                covered
                 continue
               }
               ;;
@@ -364,13 +368,15 @@ while true; do
           esac
         else
           printf "Kein Verzeichnis: %s\n" "$dir" >&2
+          covered
           continue
         fi
       fi
       # Subshell keeps the `cd` local to this launch. attach=1, wait=1: cr_launch
       # attaches (not exec'd), then on session end drains Claude's post-exit
       # output and waits for a keypress so it survives the next full-screen redraw.
-      (cd "$dir" && cr_launch "$(cr_session_name "")" 1 1 --)
+      # A launch that fails has said why; a refused attach has paused by itself.
+      (cd "$dir" && cr_launch "$(cr_session_name "")" 1 1 --) || covered
       ;;
     __KILL__*)
       # cr_pick_fzf (Ctrl-X) / cr_pick_numbered (k<n>) emit __KILL__<TAB>session.
@@ -381,7 +387,10 @@ while true; do
       read -r -p "$(printf 'Session %s beenden? [j/N] ' "$session")" yn || yn=""
       case "$yn" in
         j | J | y | Y)
-          cr_kill_session "$session" || printf 'Konnte %s nicht beenden\n' "$session" >&2
+          cr_kill_session "$session" || {
+            printf 'Konnte %s nicht beenden\n' "$session" >&2
+            covered
+          }
           ;;
       esac
       ;;
