@@ -485,7 +485,8 @@ exec cat '$ABTOP_FIXTURE'")"
 }
 
 @test "--attach without abtop opens the picker rather than reporting no session" {
-  # Without titles a name may well belong to a running session the list cannot name.
+  # The name may well belong to a running session that list cannot name, e.g. the project
+  # of an untitled one.
   attach_spy
   cr_make_session proj-1 >/dev/null
   unset ABTOP_FIXTURE

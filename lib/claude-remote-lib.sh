@@ -573,7 +573,7 @@ cr_anchor_app_needs_build() {
 # user's existing sessions). This also makes the LaunchAgent safe to load at any time:
 # with sessions already up it does nothing, and takes effect at the next clean login.
 # The holding session is hidden from the picker and from --attach: abtop never reports
-# it, and the abtop-less list drops it (cr_plain_session_lines).
+# it, and the abtop-less list drops it (cr_plain_sessions).
 cr_ensure_anchor() {
   # shellcheck disable=SC2086
   $CR_TMUX list-sessions >/dev/null 2>&1 && return 0
@@ -2289,14 +2289,26 @@ cr_session_rows() {
   return 0
 }
 
-# cr_plain_session_lines -> "session<TAB>session" for every tmux session on the server,
-# Claude or not (without metadata nothing tells them apart), except $CR_ANCHOR: the
-# abtop-less fallback, whose name is the tmux name. The holding session is internal
-# plumbing (see cr_ensure_anchor), so it is neither listed nor an --attach target.
-cr_plain_session_lines() {
+# cr_plain_sessions -> "session<TAB>title" for every tmux session on the server, Claude or
+# not (without metadata nothing tells them apart), except $CR_ANCHOR: what is known of the
+# sessions without abtop. The title is the one Claude Code gave the active pane, "" when it
+# gave none. The holding session is internal plumbing (see cr_ensure_anchor), so it is
+# neither listed nor an --attach target.
+cr_plain_sessions() {
+  local line
   # shellcheck disable=SC2086
-  $CR_TMUX list-sessions -F '#{session_name}'$'\t''#{session_name}' 2>/dev/null |
-    awk -F'\t' -v anchor="$CR_ANCHOR" '$1 != anchor'
+  $CR_TMUX list-sessions -F '#{session_name}'$'\t''#{pane_title}' 2>/dev/null |
+    while IFS= read -r line; do
+      [ "${line%%$'\t'*}" != "$CR_ANCHOR" ] || continue
+      cr_pane_title_clean "${line#*$'\t'}"
+      printf '%s\t%s\n' "${line%%$'\t'*}" "$CR_PANE_TITLE"
+    done
+}
+
+# cr_plain_session_lines -> cr_plain_sessions as menu lines, "session<TAB>display". The
+# display is "title (session)", as the restart names a session, or the tmux name alone.
+cr_plain_session_lines() {
+  cr_plain_sessions | awk -F'\t' '{ print $1 "\t" ($2 == "" ? $1 : $2 " (" $1 ")") }'
 }
 
 # _cr_tag <letter> / _cr_untag <letter>: put "<letter><TAB>" in front of each line of
@@ -2324,7 +2336,6 @@ _cr_tagged_menu() {
     printf '%s\n' "$joined" | cr_format_rows | _cr_tag M
     printf '%s\n' "$joined" | cr_footnote | _cr_tag F
   else
-    # Two identical columns keep the "session<TAB>display" contract the loop expects.
     cr_plain_session_lines | _cr_tag M
     echo "($(_cr_abtop_problem "$rc") — reduzierte Anzeige)" | _cr_tag F
   fi
@@ -2378,9 +2389,10 @@ cr_shell_quote() {
 #   found here, and resuming the conversation of one as the --attach hint suggests would
 #   start a second process on it. When <name> is exactly the title of one of them the
 #   verdict is "outside" instead, which the caller answers without that hint.
-# - Without abtop there are no titles, so only tmux names are searched. "none" then
-#   becomes a bare "ambiguous" (no candidates: the picker shows every session), as the
-#   name may belong to a session the plain list cannot name; an exact hit says that it
+# - Without abtop only what tmux knows is searched: the titles of the panes and the tmux
+#   names. "none" then becomes a bare "ambiguous" (no candidates: the picker shows every
+#   session), as the name may be one abtop alone knows, such as the project of an untitled
+#   session; an exact hit says that it
 #   was found without abtop, since the plain list holds any tmux session, not just Claude.
 cr_attach_lookup() {
   local rc="$2" rows="$3" verdict
@@ -2391,9 +2403,9 @@ cr_attach_lookup() {
       printf '%s\n' "$rows" | cr_outside_titled "$1" && verdict=outside
     fi
   else
-    verdict="$(cr_plain_session_lines | cr_find_session "$1")"
+    verdict="$(cr_plain_sessions | cr_find_session "$1")"
     case "$verdict" in
-      exact*) echo "($(_cr_abtop_problem "$rc") — nur tmux-Namen durchsucht)" >&2 ;;
+      exact*) echo "($(_cr_abtop_problem "$rc") — nur Titel und Namen aus tmux durchsucht)" >&2 ;;
       none) verdict=ambiguous ;;
     esac
   fi

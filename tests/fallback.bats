@@ -41,7 +41,7 @@ JSON
   run claude-remote --attach lebt </dev/null
   [ "$status" -eq 0 ]
   [ "$(cat "$ATTACH_LOG")" = "attach -t lebt" ]
-  [[ "$output" == *"(abtop sieht keine Session — nur tmux-Namen durchsucht)"* ]]
+  [[ "$output" == *"(abtop sieht keine Session — nur Titel und Namen aus tmux durchsucht)"* ]]
 }
 
 @test "--list falls back for a claude whose process has another name, too" {
@@ -64,7 +64,43 @@ JSON
   run claude-remote --attach lebt </dev/null
   [ "$status" -eq 0 ]
   [ "$(cat "$ATTACH_LOG")" = "attach -t lebt" ]
-  [[ "$output" == *"(abtop braucht länger als 1 s — nur tmux-Namen durchsucht)"* ]]
+  [[ "$output" == *"(abtop braucht länger als 1 s — nur Titel und Namen aus tmux durchsucht)"* ]]
+}
+
+@test "without abtop the list still names each session by its title" {
+  # "Projects-48394" tells nobody which of ten sessions it is. Claude Code's own title is in
+  # tmux; a pane without one (untitled, or never set by claude) keeps the tmux name alone.
+  for s in mit-titel ohne-titel fremder-titel _cr_anchor; do cr_make_session "$s" >/dev/null; done
+  $CR_TMUX select-pane -t mit-titel -T '✳ Umbau: Menü & (Liste)'
+  $CR_TMUX select-pane -t ohne-titel -T '✳ Claude Code'
+  $CR_TMUX select-pane -t fremder-titel -T 'mein-rechner.local'
+  export CR_ABTOP=false
+  run --separate-stderr claude-remote --list
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 3 ]
+  grep -qxF "mit-titel	Umbau: Menü & (Liste) (mit-titel)" <<<"$output"
+  grep -qxF "ohne-titel	ohne-titel" <<<"$output"
+  grep -qxF "fremder-titel	fremder-titel" <<<"$output"
+  # And in the menu.
+  run claude-remote --pick <<<q
+  [[ "$output" == *") Umbau: Menü & (Liste) (mit-titel)"* ]]
+}
+
+@test "without abtop --attach finds a session by its title, too" {
+  one_session
+  cr_make_session andere >/dev/null
+  $CR_TMUX select-pane -t andere -T '✳ ABC-124'
+  export CR_ABTOP=false
+  run claude-remote --attach ABC-123 </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ATTACH_LOG")" = "attach -t Projects-1" ]
+  [[ "$output" == *"nur Titel und Namen aus tmux durchsucht"* ]]
+  # Part of a title is no attach, but the menu on the candidates, as with abtop. The title as
+  # the list shows it, with the tmux name behind it, is not a title.
+  rm "$ATTACH_LOG"
+  run claude-remote --attach abc-12 <<<q
+  [ ! -e "$ATTACH_LOG" ]
+  [[ "$output" == *"ABC-123"*"ABC-124"* || "$output" == *"ABC-124"*"ABC-123"* ]]
 }
 
 @test "--list stays empty when abtop sees no session and no pane runs claude" {
