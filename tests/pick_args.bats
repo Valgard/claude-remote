@@ -15,7 +15,8 @@ no_server() {
 
 @test "claude-remote-pick refuses an unknown flag or a bare word instead of opening the menu" {
   cr_abtop_spy
-  for arg in --hlep -x ABC-123; do
+  # `--` as well, which under claude-remote hands the rest to claude, and an empty one.
+  for arg in --hlep -x ABC-123 -- ""; do
     # </dev/null: a fall-through into the numbered menu reads EOF and quits, not hangs.
     run --separate-stderr claude-remote-pick "$arg" </dev/null
     [ "$status" -eq 2 ]
@@ -85,6 +86,6 @@ no_server() {
   for flag in --help -h; do
     run --separate-stderr claude-remote-pick "$flag" --hlep extra </dev/null
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Usage: claude-remote-pick"* ]]
+    [[ "$output" == "Usage: claude-remote "* ]]
   done
 }

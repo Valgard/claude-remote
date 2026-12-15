@@ -12,7 +12,7 @@ teardown() { cr_teardown; }
     run --separate-stderr claude-remote-pick "$flag" </dev/null
     [ "$status" -eq 0 ]
     # stdout, so `--help | less` pages it.
-    [[ "$output" == *"Usage: claude-remote-pick"* ]]
+    [[ "$output" == "Usage: claude-remote "* ]]
     [ -z "$stderr" ]
     [ ! -e "$ABTOP_SPY_MARK" ]
   done
@@ -30,22 +30,39 @@ teardown() { cr_teardown; }
     [[ "$output" == *"Usage: claude-remote "* ]]
     [ -z "$stderr" ]
   done
+  # After another option as well.
+  run --separate-stderr claude-remote --no-attach -l x --help </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == "Usage: claude-remote "* ]]
   # A launch would have started the test's tmux server; 1 means tmux ran and found none.
   run $CR_TMUX has-session
   [ "$status" -eq 1 ]
 }
 
-@test "claude-remote-pick --help names every flag the picker dispatches on" {
-  bin="$BATS_TEST_DIRNAME/../bin/claude-remote-pick"
-  dispatch='"\$\{1:-\}" = "-[-[:alnum:]]+"'
-  flags="$(grep -oE "$dispatch" "$bin" | sed -E 's/.*= "(.*)"/\1/' | sort -u)"
-  # Every ${1:-} in the bin must be a dispatch the extraction read, so a flag tested in
-  # another form ([[ ]], case) fails here instead of dropping out of the check.
-  [ "$(grep -o '\${1:-}' "$bin" | wc -l)" -eq "$(grep -oE "$dispatch" "$bin" | wc -l)" ]
-  # And the extraction reads short flags at all.
-  grep -qx -- -h <<<"$flags"
-  grep -qx -- --help <<<"$flags"
-  run claude-remote-pick --help </dev/null
+@test "the help and the code name the same long flags" {
+  # In whatever form the code tests them, e.g. --label=*) or [[ =~ ]], which the case labels
+  # below miss; and the help names none that is gone.
+  long() { grep -oE -- '--[[:alnum:]][-_[:alnum:]]*' | sort -u; }
+  # Comments and the usage text aside. --resume is claude's, named in a hint.
+  code="$(sed -e '/^usage() {/,/^}/d' -e '/^ *#/d' "$REPO_ROOT/bin/claude-remote" | long | grep -vx -- --resume)"
+  help="$(claude-remote --help </dev/null | long)"
+  grep -qx -- --supervise-anchor <<<"$code"
+  [ "$code" = "$help" ] || {
+    diff <(echo "$code") <(echo "$help") >&2
+    return 1
+  }
+}
+
+@test "--help names every flag of a case label, the short ones too" {
+  bin="$REPO_ROOT/bin/claude-remote"
+  # The case labels made of flags alone, e.g. `-a | --attach)`.
+  labels="$(grep -oE '^ *-[-[:alnum:]]*( \| -[-[:alnum:]]+)*\)' "$bin")"
+  flags="$(grep -oE -- '-[-[:alnum:]]+' <<<"$labels" | grep -vx -- -- | sort -u)"
+  # The extraction reads single and joined labels, of the launch and of the actions.
+  for flag in -h --help -a --attach -l --label --no-attach --pick --supervise-anchor; do
+    grep -qx -- "$flag" <<<"$flags"
+  done
+  run claude-remote --help </dev/null
   [ "$status" -eq 0 ]
   while IFS= read -r flag; do
     # As a whole word: -a must not pass merely because --attach contains it.

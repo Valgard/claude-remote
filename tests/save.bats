@@ -112,7 +112,7 @@ abtop_fixture() {
   [ "$(cut -f1,4 "$CR_SAVE_FILE" | LC_ALL=C sort)" = $'other-2\tskip\nproj-1\tok' ]
 }
 
-@test "a failed save exits 1 from both bins" {
+@test "a failed save exits 1 under both names" {
   # So that `claude-remote --save && sudo shutdown -r now` does not restart unsaved.
   run env -u TMUX claude-remote --save
   [ "$status" -eq 1 ]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# claude-remote shared helpers. Sourced by bin/claude-remote, bin/claude-remote-pick, and tests.
+# claude-remote shared helpers. Sourced by bin/claude-remote (also under its second
+# name, claude-remote-pick), install.sh and the tests.
 # All tmux/abtop access goes through the CR_TMUX / CR_ABTOP env seams.
 
 : "${CR_TMUX:=tmux}"
@@ -418,8 +419,8 @@ cr_configure_exit_capture() {
 }
 
 # cr_attach <session>: attach to <session>. Deliberately NOT exec'd — the caller
-# (the wrapper, or the picker loop / its new-session subshell) must regain control
-# afterwards to drain Claude's post-exit output and, in the picker, redraw.
+# (the wrapper, --attach, or the picker loop / its new-session subshell) must regain
+# control afterwards to drain Claude's post-exit output and, in the picker, redraw.
 cr_attach() {
   # shellcheck disable=SC2086
   $CR_TMUX attach -t "$1"
@@ -429,7 +430,7 @@ cr_attach() {
 # printed after leaving its TUI (cr_drain_exit_output). Callers returning to the
 # picker's menu pass wait=1: pause for a keypress so that output survives the next
 # full-screen redraw (fzf uses the alternate screen). Callers returning to a shell
-# prompt (the wrapper, `claude-remote-pick --attach`) pass wait=0 — the output just
+# prompt (the wrapper, `--attach`) pass wait=0 — the output just
 # stays in the scrollback above the prompt. The prompt goes to stderr
 # and the read tolerates EOF, so piped/test stdin never hangs. Returns the attach's own
 # status, after the drain: tmux attach returns 0 on a detach and when the session ends
@@ -456,8 +457,9 @@ cr_attach_and_drain() {
 
 # cr_reattach <session> <wait:0|1>: arm capture on an already-running session
 # (it may predate this feature or come from a bare `tmux new-session -- claude`), then
-# attach + drain exactly like a fresh launch. Picker-only — the wrapper never
-# re-attaches. Symmetric with cr_launch: both delegate to the same building blocks.
+# attach + drain exactly like a fresh launch. Called by the picker (wait=1) and by
+# --attach (wait=0); the wrapper never re-attaches. Symmetric with cr_launch: both
+# delegate to the same building blocks.
 cr_reattach() {
   cr_configure_exit_capture "$1"
   cr_attach_and_drain "$1" "$2"
@@ -1292,7 +1294,7 @@ _cr_restart_note() {
 # half-way has named its way back; each failure repeats them (or the retry) at the end.
 # It refuses, with nothing stopped, without a usable snapshot or a loaded agent. INT
 # and HUP are ignored for the whole destructive phase — Ctrl-C, or the iPad's SSH
-# channel dropping while Blink is in the background, would otherwise kill the picker
+# channel dropping while Blink is in the background, would otherwise kill the restarter
 # between kill-server and the restore — and the caller's traps are restored afterwards.
 # Restored panes are forked by the tmux server, which resets its children's signals, so
 # the ignore does not leak into the sessions. Returns 0 only when everything came back.
@@ -1309,7 +1311,7 @@ cr_restart_execute() {
 }
 
 # cr_restart_interactive: the restart as a user starts it, shared by the picker's
-# Ctrl-T/s and --restart in both bins: refuse inside the server it would restart,
+# Ctrl-T/s and --restart: refuse inside the server it would restart,
 # snapshot, summary and [j/N] from fd 0, then cr_restart_execute. Everything after the
 # guard runs with TMUX unset (a tmux without -L/-S takes its socket from $TMUX, so a
 # caller inside a foreign tmux would otherwise snapshot and stop that one), and TMUX is
@@ -1383,9 +1385,10 @@ _cr_server_only_anchor() {
 # without either the restart would end every session and bring nothing back. An EMPTY
 # snapshot is legitimate only for a server that holds nothing but the anchor, which a
 # fresh query must confirm; otherwise it does not cover the sessions the stop would end
-# (one started after the snapshot, or a file the picker did not write) and is refused. That
-# restart still matters: only replacing the anchor instance cures a stale one, while a
-# bare kill-server would let the old supervisor re-birth the server in its context.
+# (one started after the snapshot, or a file cr_restart_snapshot_file did not write) and is
+# refused. That restart still matters: only replacing the anchor instance cures a stale
+# one, while a bare kill-server would let the old supervisor re-birth the server in its
+# context.
 # After the stop it waits (up to 10 s) for the `ok` rows' old pane processes to exit:
 # one still exiting would look like a live holder of its session to the restore (which
 # then fails that row rather than counting it).
@@ -1439,11 +1442,11 @@ _cr_restart_run() {
 }
 
 # cr_restart_inside_server: succeeds iff $TMUX names the socket of the server that
-# $CR_TMUX reaches with TMUX removed. That is the server a restart acts on, because the
-# picker runs the whole restart path with TMUX unset; restarting from inside it would
-# kill the restarter itself. Asking with $TMUX in place would be wrong: a tmux without
-# -L/-S takes its socket from $TMUX, so it would always answer with the caller's own
-# server.
+# $CR_TMUX reaches with TMUX removed. That is the server a restart acts on, because
+# cr_restart_interactive runs the whole restart path with TMUX unset; restarting from
+# inside it would kill the restarter itself. Asking with $TMUX in place would be wrong: a
+# tmux without -L/-S takes its socket from $TMUX, so it would always answer with the
+# caller's own server.
 cr_restart_inside_server() {
   local sock
   [ -n "${TMUX:-}" ] || return 1
@@ -1454,7 +1457,7 @@ cr_restart_inside_server() {
 
 # --- save and restore across a Mac restart -------------------------------------------
 
-# cr_save_sessions: --save in both bins. Takes the restart snapshot of the claude-remote
+# cr_save_sessions: --save. Takes the restart snapshot of the claude-remote
 # server and writes it to $CR_SAVE_FILE with nothing stopped, then prints where it went,
 # where the previous save went, the summary in its save wording, the Claude sessions it
 # could not include (_cr_save_outside_note) and the command that brings it back. A
@@ -1543,7 +1546,7 @@ _cr_await_anchor() {
   done
 }
 
-# cr_restore_saved [<file>]: --restore in both bins. Without <file> it restores the save
+# cr_restore_saved [<file>]: --restore. Without <file> it restores the save
 # ($CR_SAVE_FILE) and first says when that was taken, because a save forgotten for weeks
 # restores just as willingly; with <file> (a restart snapshot, the retry path, or a
 # `.prev`) it restores that file. A missing or unreadable file is refused with nothing
@@ -2037,7 +2040,7 @@ cr_outside_titled() {
 # ENVIRON, not -v, because -v expands escapes ("a\bc" would compare as a backspace);
 # the `""` makes it a string, without which awk compares number-like values as numbers
 # (1e3 would equal 1000). index() matches literally, so a "." or "*" in it is no
-# pattern either. tolower follows the locale: under the UTF-8 one the bins pin it folds
+# pattern either. tolower follows the locale: under the UTF-8 one the bin pins it folds
 # umlauts too, under C only ASCII.
 cr_find_session() {
   CR_FIND_NAME="$1" awk -F'\t' '

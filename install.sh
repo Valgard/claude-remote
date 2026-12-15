@@ -6,6 +6,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${HOME}/.local/bin"
 mkdir -p "$BIN_DIR"
 ln -sf "${HERE}/bin/claude-remote" "${BIN_DIR}/claude-remote"
+# The same program under a second name (the repo entry is a symlink, too): the iPad key's
+# forced command and the anchor app below call it by this path.
 ln -sf "${HERE}/bin/claude-remote-pick" "${BIN_DIR}/claude-remote-pick"
 
 # tmux: size the window to the most recently active client, so the Mac is not

@@ -1,116 +1,378 @@
 #!/usr/bin/env bash
-set -euo pipefail
-# Resolve symlinks so HERE points at the real script dir (install.sh symlinks
-# this into ~/.local/bin; the lib lives next to the real script, not the link).
+# One program under two names: bin/claude-remote-pick is a symlink to this file. Both
+# names take the same actions (--list, --attach, ...), except the anchor's two, which only
+# claude-remote-pick has. They also differ in what happens without one (claude-remote
+# launches claude in a new session, claude-remote-pick opens the menu) and in an argument
+# that is no action (claude-remote hands it to claude, claude-remote-pick refuses it). The
+# second name has to stay: the iPad key's forced command and the anchor app's compiled-in
+# path call it, and the restart recognises its supervisors by it (_cr_supervisor_pids).
+#
+# No -e: the menu must survive a refused attach, and the anchor's supervisor a failed birth.
+# The launch turns it on for itself.
+set -uo pipefail
+# Resolve symlinks so HERE points at the real script dir (install.sh symlinks this into
+# ~/.local/bin; the lib lives next to the real script, not the link), and take the name on
+# the way: any link of the chain counts, so a shorthand linked to claude-remote-pick counts
+# as that name.
+self=claude-remote
 SOURCE="${BASH_SOURCE[0]}"
 while [ -L "$SOURCE" ]; do
+  [ "${SOURCE##*/}" = claude-remote-pick ] && self=claude-remote-pick
   HERE="$(cd -P "$(dirname "$SOURCE")" && pwd)"
   SOURCE="$(readlink "$SOURCE")"
   [ "${SOURCE#/}" = "$SOURCE" ] && SOURCE="$HERE/$SOURCE"
 done
+# The file at the end counts as well: a copy (`cp -RL`, an in-place edit) is no link.
+[ "${SOURCE##*/}" = claude-remote-pick ] && self=claude-remote-pick
 HERE="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 # shellcheck source=../lib/claude-remote-lib.sh disable=SC1091
-. "${HERE}/../lib/claude-remote-lib.sh"
+. "${HERE}/../lib/claude-remote-lib.sh" || exit 1
 # An SSH forced command (or other stripped env) has a minimal PATH; make tools resolvable.
 cr_augment_path
-# The same stripped env lacks LANG/LC_*; pin a UTF-8 locale so the launched
-# claude pane handles multibyte (UTF-8) input/paste instead of mangling it.
+# The same stripped env lacks LANG/LC_*; pin a UTF-8 locale before any tmux server is born
+# (incl. by --ensure-anchor), so claude panes handle multibyte input/paste instead of
+# mangling it.
 cr_ensure_utf8_locale
 
 usage() {
   cat <<'EOF'
 Usage: claude-remote [-l|--label LABEL] [--no-attach] [-- CLAUDE_ARGS...]
+       claude-remote --pick
+       claude-remote -a|--attach NAME
        claude-remote --list
        claude-remote --restart
        claude-remote --save
        claude-remote --restore [SNAPSHOT_FILE]
        claude-remote -h|--help
-Launches claude inside a named, persistent tmux session and attaches.
+       claude-remote-pick [one of the flags from --pick on]
+Launches claude inside a named, persistent tmux session and attaches
+(--no-attach prints the session name instead). The flags from --pick on replace
+that launch:
+--pick lists the running Claude sessions to attach to one or start a new one:
+Enter attaches, Ctrl-X ends a session, Ctrl-R refreshes, Ctrl-T restarts the
+tmux server, ESC quits (the numbered menu, without fzf or a terminal: <n>, k<n>,
+r, s, q).
+--attach attaches straight to the session shown as NAME (or named NAME in tmux)
+and returns to the shell on detach, with tmux's exit status; several or only
+partial matches open the menu on just those. No match exits 1, as does a
+missing NAME; without abtop no match opens the menu on every session instead.
 --list prints the attachable sessions (session<TAB>display) on stdout, those
-running outside claude-remote and any note on stderr, starts nothing and exits 0,
-as claude-remote-pick --list does.
+running outside claude-remote and any note on stderr, starts nothing and exits
+0.
 --restart restarts the tmux server and restores every restorable session (asks
 first and names the others; exit status 0 all restorable ones back, 1 declined
 or no answer, 2 refused or failed).
 --save writes every session to a save file and stops nothing, e.g. before
 restarting the Mac (exit status 0 saved, 1 not saved); --restore brings the
 saved sessions back (or those of SNAPSHOT_FILE) and skips any that already run
-(exit status 0 all restorable ones back, 1 refused or not all back). A flag
-used wrongly exits 2.
+(exit status 0 all restorable ones back, 1 refused or not all back).
+Each of them comes first and stands alone, apart from the NAME or SNAPSHOT_FILE
+shown, else the exit status is 2; only --help ignores what follows it.
+claude-remote-pick is the same program under a second name, the one an SSH
+forced command runs: without arguments it opens the menu, as --pick does, and
+any argument but these flags, which claude-remote would hand to claude, it
+refuses with exit status 2. Only claude-remote-pick has --supervise-anchor, run
+by the anchor app, and --ensure-anchor, run by its LaunchAgent when no compiler
+could build the app; neither is meant to be run by hand.
 EOF
 }
 
-# --list, --restart, --save and --restore [<file>]: the actions that replace the
-# wrapper's own launch. --list prints the sessions as claude-remote-pick --list does
-# (cr_menu_lines), --restart is the picker's Ctrl-T/s without the menu
-# (cr_restart_interactive), the other two keep sessions across a Mac restart
-# (cr_save_sessions, cr_restore_saved), and --restore <file> also retries a restart's
-# restore. Only looked for before `--`, which hands the rest to claude, and each must
-# come first and stand alone (--restore with at most its file): after another option
-# it would otherwise reach claude as an unknown flag.
-for arg in "$@"; do
-  [ "$arg" = "--" ] && break
-  case $arg in
-    --list | --restart | --save) max=1 alone="ohne weitere Argumente" ;;
+# is_action <arg>: 0 when <arg> is an action, i.e. replaces the launch, with the number of
+# arguments it allows in all (itself included) in `max` and how a refusal words that in
+# `alone`. What an action does is its branch of `case $action` below. The anchor's two
+# belong to the second name only, the one their callers use: a supervisor whose command line
+# does not end in `claude-remote-pick --supervise-anchor` escapes the restart
+# (_cr_supervisor_pids), so do not start one through a shorthand either.
+is_action() {
+  max=1 alone="ohne weitere Argumente"
+  case $1 in
+    --pick | --list | --restart | --save) ;;
     --restore) max=2 alone="höchstens mit einer Snapshot-Datei" ;;
-    *) continue ;;
+    -a | --attach)
+      max=2
+      alone="nur mit einem Session-Namen; einen Namen mit Leerzeichen in Anführungszeichen setzen"
+      ;;
+    --ensure-anchor | --supervise-anchor) [ "$self" = claude-remote-pick ] ;;
+    *) return 1 ;;
   esac
-  if [ "$1" != "$arg" ] || [ "$#" -gt "$max" ]; then
-    echo "claude-remote: $arg steht allein ($alone)." >&2
+}
+
+# --help / -h first, so it starts nothing and queries nothing (no tmux, no abtop). The one
+# flag that takes anything after it: asking for help is never wrong.
+case ${1-} in
+  -h | --help)
+    usage
+    exit 0
+    ;;
+esac
+
+# The second name means --pick when nothing is asked of it, and has no claude to hand an
+# argument to. Only a terminal user types one (the iPad's forced command passes none), so
+# say that it is unknown rather than open a menu that silently dropped it.
+if [ "$self" = claude-remote-pick ]; then
+  [ "$#" -gt 0 ] || set -- --pick
+  if ! is_action "$1"; then
+    printf '%s: unbekanntes Argument „%s“ (Hilfe: %s --help).\n' "$self" "$1" "$self" >&2
     exit 2
   fi
-  rc=0
-  case $arg in
-    # cr_menu_lines has no status contract (its status is the footnote write's), so
-    # exit 0 as claude-remote-pick --list does; `||` also keeps set -e out of it.
-    --list) cr_menu_lines || true ;;
-    --restart) cr_restart_interactive || rc=$? ;;
-    --save) cr_save_sessions || rc=$? ;;
-    --restore) cr_restore_saved "${@:2}" || rc=$? ;;
-  esac
-  exit "$rc"
-done
-
-label=""
-attach=1
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -l | --label)
-      if [ $# -lt 2 ]; then
-        echo "claude-remote: -l/--label requires an argument" >&2
-        exit 1
-      fi
-      label="$2"
-      shift 2
-      ;;
-    --no-attach)
-      attach=0
-      shift
-      ;;
-    -h | --help)
-      usage
-      exit 0
-      ;;
-    --)
-      shift
-      break
-      ;;
-    *) break ;;
-  esac
-done
-
-# Heads-up if the session won't be reachable remotely yet. Read-only, no sudo;
-# the session still launches. Self-extinguishes once Remote Login is enabled.
-if ! cr_sshd_running; then
-  echo "claude-remote: ⚠️  Remote Login (sshd) ist aus — diese Session ist nur lokal erreichbar." >&2
-  echo "             Aktivieren: sudo systemsetup -setremotelogin on" >&2
 fi
 
-# Reap stale post-exit captures up front (drain no longer deletes; see lib).
-cr_reap_exit_files
+# An action comes first and stands alone. Only looked for before `--`, which hands the rest
+# to claude. After another option it would otherwise reach claude as an unknown flag, and a
+# dropped surplus argument is a silent wrong guess: `--attach meine session` would look for
+# `meine` alone.
+action=""
+for arg in "$@"; do
+  [ "$arg" = "--" ] && break
+  is_action "$arg" || continue
+  if [ "$1" != "$arg" ] || [ "$#" -gt "$max" ]; then
+    echo "$self: $arg steht allein ($alone)." >&2
+    exit 2
+  fi
+  action=$arg
+  break
+done
 
-name="$(cr_session_name "$label")"
-# wait=0: on a direct launch the post-exit output (drained inside cr_launch's
-# attach path) just stays in the scrollback above the returning shell prompt —
-# no keypress needed (unlike the picker, which redraws over it).
-cr_launch "$name" "$attach" 0 -- "$@"
+# Set by an undecided --attach: the sessions the menu's first draw is narrowed to.
+pick_only=""
+case $action in
+  "") ;;     # no action: the launch below
+  --pick) ;; # the menu at the end
+  --list)
+    # cr_menu_lines has no status contract (its status is the footnote write's).
+    cr_menu_lines
+    exit 0
+    ;;
+  --restart)
+    # The menu's Ctrl-T/s without the menu, for a Mac terminal. Exit status as
+    # cr_restart_interactive: 0 all back, 1 declined, 2 anything else.
+    cr_restart_interactive
+    exit $?
+    ;;
+  --save)
+    # Every session into the save file (CR_SAVE_FILE), stopping nothing.
+    cr_save_sessions
+    exit $?
+    ;;
+  --restore)
+    # The saved sessions, or those of a restart snapshot (the retry path after a restart
+    # whose restore step did not finish), into the anchor server.
+    cr_restore_saved "${@:2}"
+    exit $?
+    ;;
+  --ensure-anchor)
+    # Create the hidden holding session that keeps the tmux server alive in a
+    # keychain-capable (Aqua) launchd namespace. The fallback where no compiler could build
+    # the anchor app: install.sh then points the LaunchAgent here, which runs it at GUI login
+    # and every CR_ANCHOR_INTERVAL seconds. tmux resolves under launchd's minimal PATH thanks
+    # to cr_augment_path.
+    cr_ensure_anchor
+    exit $?
+    ;;
+  --supervise-anchor)
+    # The LaunchServices-launched anchor app execs into this. Birth the anchor, then stay
+    # alive as its supervisor so the app remains the responsible process of the tmux server
+    # (macOS Local Network grant target) and re-births the server if it ever dies.
+    # Intentionally never returns.
+    while true; do
+      cr_ensure_anchor
+      sleep "${CR_ANCHOR_INTERVAL:-60}"
+    done
+    exit 0 # unreachable; guards against future fall-through
+    ;;
+  -a | --attach)
+    # Attach straight to the running session the menu shows as <name> (or whose tmux name
+    # is <name>) and return to the shell on detach, as the launch does (wait=0: no pause,
+    # the post-exit output stays in the scrollback), with tmux attach's own exit status.
+    # Several candidates, or only partial ones, open the menu on just those. Nothing found
+    # ends with the way to start an ended session again, or says that the session runs
+    # outside claude-remote — with abtop; without it the menu opens on every session (see
+    # cr_attach_lookup).
+    if [ -z "${2:-}" ]; then
+      echo "--attach braucht einen Session-Namen" >&2
+      exit 1
+    fi
+    verdict="$(cr_attach_lookup "$2")"
+    case "$verdict" in
+      exact$'\t'*)
+        cr_reap_exit_files
+        cr_reattach "${verdict#*$'\t'}" 0
+        exit $?
+        ;;
+      outside)
+        printf 'Session „%s“ läuft ohne claude-remote und ist nicht attachbar.\n' "$2" >&2
+        exit 1
+        ;;
+      none)
+        printf 'Keine attachbare Session „%s“.\n' "$2" >&2
+        printf 'Ist sie beendet, setzt du sie im Projektverzeichnis fort mit: claude-remote -- --resume %s\n' \
+          "$(cr_shell_quote "$2")" >&2
+        exit 1
+        ;;
+      *)
+        # "ambiguous", tab-separated candidates after it; none listed means the whole list.
+        pick_only="${verdict#ambiguous}"
+        pick_only="${pick_only#$'\t'}"
+        ;;
+    esac
+    ;;
+  *)
+    # In is_action but not here: say so instead of falling through to the menu.
+    echo "$self: $action ist nicht umgesetzt." >&2
+    exit 2
+    ;;
+esac
+
+# --- the launch: claude in a new session ----------------------------------------------
+if [ -z "$action" ]; then
+  set -e
+  label=""
+  attach=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -l | --label)
+        if [ $# -lt 2 ]; then
+          echo "claude-remote: -l/--label requires an argument" >&2
+          exit 1
+        fi
+        label="$2"
+        shift 2
+        ;;
+      --no-attach)
+        attach=0
+        shift
+        ;;
+      -h | --help) # after another option; a leading one ended above
+        usage
+        exit 0
+        ;;
+      --)
+        shift
+        break
+        ;;
+      *) break ;;
+    esac
+  done
+
+  # Heads-up if the session won't be reachable remotely yet. Read-only, no sudo;
+  # the session still launches. Self-extinguishes once Remote Login is enabled.
+  if ! cr_sshd_running; then
+    echo "claude-remote: ⚠️  Remote Login (sshd) ist aus — diese Session ist nur lokal erreichbar." >&2
+    echo "             Aktivieren: sudo systemsetup -setremotelogin on" >&2
+  fi
+
+  # Reap stale post-exit captures up front (drain no longer deletes; see lib).
+  cr_reap_exit_files
+
+  name="$(cr_session_name "$label")"
+  # wait=0: on a direct launch the post-exit output (drained inside cr_launch's
+  # attach path) just stays in the scrollback above the returning shell prompt —
+  # no keypress needed (unlike the menu, which redraws over it).
+  cr_launch "$name" "$attach" 0 -- "$@"
+  exit
+fi
+
+# --- the menu: --pick, claude-remote-pick without arguments, an undecided --attach ----
+# Interactive loop: render menu, read a choice, attach (no exec → return here on detach).
+# Uses fzf when available and stdout is a terminal; otherwise a numbered menu.
+# Interactive output goes to a terminal, so colourise (fzf gets --ansi; the numbered
+# menu prints to the terminal directly). --list stays plain (CR_COLOR unset).
+export CR_COLOR=1
+while true; do
+  # Reap stale post-exit captures (drain no longer deletes, so several clients of
+  # a multi-client session can each read it; old files are cleaned out of band).
+  cr_reap_exit_files
+  tmpd="$(mktemp -d)"
+  cr_menu_lines >"${tmpd}/menu" 2>"${tmpd}/foot" || true
+  # An undecided --attach narrows the first draw to its candidates. Should none of them
+  # be listed any more (ended meanwhile), the whole list shows rather than an empty one.
+  if [ -n "$pick_only" ] && cr_filter_menu "$pick_only" <"${tmpd}/menu" >"${tmpd}/only" &&
+    [ -s "${tmpd}/only" ]; then
+    mv "${tmpd}/only" "${tmpd}/menu"
+  fi
+  pick_only=""
+  menu=()
+  while IFS= read -r line; do [ -n "$line" ] && menu+=("$line"); done <"${tmpd}/menu"
+  footnote=""
+  [ -s "${tmpd}/foot" ] && footnote="$(cat "${tmpd}/foot")"
+  rm -rf "${tmpd}"
+
+  # Pass the menu lines as args, but never inject a spurious empty arg when the
+  # menu is empty (would break ${#menu[@]} under bash 3.2 + set -u in a forced cmd).
+  if [ "${#menu[@]}" -gt 0 ]; then
+    pick_args=("$footnote" "${menu[@]}")
+  else
+    pick_args=("$footnote")
+  fi
+  if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then
+    selection="$(cr_pick_fzf "${pick_args[@]}")"
+  else
+    selection="$(cr_pick_numbered "${pick_args[@]}")"
+  fi
+
+  case "$selection" in
+    __QUIT__ | "") exit 0 ;;
+    __NONE__ | __RELOAD__) : ;; # invalid choice or refresh → redraw (re-runs cr_menu_lines)
+    __NEW__)
+      # `read -e` enables readline line editing: arrow keys move within the line
+      # (over SSH from e.g. an iPad the cursor keys otherwise leak raw ESC[C/ESC[D
+      # bytes into the buffer). readline activates only on a terminal, so piped/test
+      # input still behaves like a plain read. `-p` lets readline own the prompt so
+      # its redraw stays aligned while editing (prompt still goes to stderr).
+      read -e -r -p "$(printf 'Verzeichnis (leer = %s): ' "$CR_NEW_DIR")" input || input=""
+      # cr_resolve_new_dir applies the ergonomic shortcut (a bare name -> a project
+      # under CR_NEW_DIR) plus ~/$HOME expansion, tagging the result bare|path. A
+      # missing bare-name dir is offered for creation; a missing explicit path is
+      # still rejected (no surprising mkdir of a mistyped absolute path).
+      IFS=$'\t' read -r kind dir <<<"$(cr_resolve_new_dir "$input")"
+      if [ ! -d "$dir" ]; then
+        if [ "$kind" = bare ]; then
+          read -r -p "$(printf 'Verzeichnis %s existiert nicht. Anlegen? [j/N] ' "$dir")" yn || yn=""
+          case "$yn" in
+            j | J | y | Y)
+              mkdir -p "$dir" || {
+                printf "Konnte %s nicht anlegen\n" "$dir" >&2
+                continue
+              }
+              ;;
+            *) continue ;;
+          esac
+        else
+          printf "Kein Verzeichnis: %s\n" "$dir" >&2
+          continue
+        fi
+      fi
+      # Subshell keeps the `cd` local to this launch. attach=1, wait=1: cr_launch
+      # attaches (not exec'd), then on session end drains Claude's post-exit
+      # output and waits for a keypress so it survives the next full-screen redraw.
+      (cd "$dir" && cr_launch "$(cr_session_name "")" 1 1 --)
+      ;;
+    __KILL__*)
+      # cr_pick_fzf (Ctrl-X) / cr_pick_numbered (k<n>) emit __KILL__<TAB>session.
+      # The session is the tab-suffix. Confirm before the (destructive) kill — like
+      # the mkdir confirm above, read from fd 0 (the /dev/tty dance is only needed
+      # after `tmux attach`, not after a pick), default No. Loop continues → redraw.
+      session="${selection#*$'\t'}"
+      read -r -p "$(printf 'Session %s beenden? [j/N] ' "$session")" yn || yn=""
+      case "$yn" in
+        j | J | y | Y)
+          cr_kill_session "$session" || printf 'Konnte %s nicht beenden\n' "$session" >&2
+          ;;
+      esac
+      ;;
+    __RESTART__)
+      # Restart anchor + tmux server and restore every Claude session, as --restart
+      # does (see cr_restart_interactive). A decline (1) ends silently; every other
+      # ending left a message, which fzf's alternate-screen redraw would wipe.
+      rc=0
+      cr_restart_interactive || rc=$?
+      [ "$rc" -eq 1 ] || read -r -p 'Weiter mit Enter ' _ || true
+      ;;
+    *)
+      # Re-attach to a running session: arm capture (it may predate this feature
+      # or come from a bare `tmux new-session -- claude`), attach, drain, wait — same
+      # contract as a fresh launch above.
+      cr_reattach "$selection" 1
+      ;;
+  esac
+done

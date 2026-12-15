@@ -99,7 +99,7 @@ JSON
 }
 
 @test "claude-remote --list without a server lists nothing, exits 0 and births none" {
-  # set -e must not abort the wrapper on the failing tmux query inside the fallback.
+  # The failing tmux query inside the fallback must not become the exit status.
   unset ABTOP_FIXTURE
   run --separate-stderr env -u TMUX claude-remote --list
   [ "$status" -eq 0 ]
@@ -109,8 +109,8 @@ JSON
   [ "$status" -ne 0 ]
 }
 
-@test "claude-remote --list exits 0 like the picker's, even when stderr is closed" {
-  # Its status must not be the footnote write's: 2 is the wrapper's misused-flag code.
+@test "claude-remote --list exits 0 even when stderr is closed" {
+  # Its status must not be the footnote write's: 2 is the status of a misused flag.
   live_and_ghost_fixture "$(cr_make_session live)"
   run bash -c 'env -u TMUX claude-remote --list 2>&-'
   [ "$status" -eq 0 ]

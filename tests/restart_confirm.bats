@@ -2,7 +2,7 @@
 # The confirm/abort path of a restart: the dialogue (cr_restart_confirm), the
 # picker's __RESTART__ case driven through the numbered menu (stdout is not a tty
 # under `run`), and cr_restart_interactive behind it, also reached through --restart
-# in both bins. Every run stays on cr_setup's pins: an isolated tmux socket, and
+# under both names. Every run stays on cr_setup's pins: an isolated tmux socket, and
 # pgrep/launchctl replaced by recording stand-ins that print nothing, so even a
 # wrong branch can signal nobody and kickstart nothing. Each picker here-string ends
 # in q, and every read treats EOF as "no"/quit, so a run cannot hang.
@@ -267,7 +267,7 @@ nothing_stopped() {
 }
 
 # --- --restart: the same restart without the menu ---------------------------------
-# The picker's s/Ctrl-T and --restart in both bins all run cr_restart_interactive.
+# The picker's s/Ctrl-T and --restart under both names all run cr_restart_interactive.
 
 @test "cr_restart_interactive: a decline returns 1 and puts TMUX back" {
   $CR_TMUX new-session -d -s "$CR_ANCHOR"
