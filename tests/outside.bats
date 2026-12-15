@@ -206,12 +206,136 @@ outside_row() {
   [ -z "$output" ]
 }
 
-@test "cr_pick_fzf puts the whole list of outside sessions into the header" {
-  stub fzf "printf '%s\n' \"\$@\" >'$BATS_TEST_TMPDIR/fzf-args'; cat >/dev/null; exit 130" >/dev/null
-  run cr_pick_fzf $'Ohne claude-remote (nicht attachbar):\n  ○ a #1\n  ○ b #2' $'s\td'
+# --- the list in fzf: header while it is short, a scrollable pane once it is long -------
+
+# outside_list <n>: what cr_footnote prints for <n> sessions, i.e. n + 1 lines.
+outside_list() {
+  echo 'Ohne claude-remote (nicht attachbar):'
+  local i
+  for i in $(seq 1 "$1"); do echo "  ○ job-$i #$((1000 + i))   0% —      SDK"; done
+}
+
+# fzf_spy: an fzf that records its arguments and the list handed to the pane.
+fzf_spy() {
+  stub fzf "printf '%s\n' \"\$@\" >'$BATS_TEST_TMPDIR/fzf-args'
+printf '%s\n' \"\${CR_FZF_OUTSIDE:-}\" >'$BATS_TEST_TMPDIR/fzf-pane'
+cat >/dev/null
+exit 130" >/dev/null
+}
+
+@test "cr_pick_fzf: a list of up to a third of the screen goes whole into the header" {
+  fzf_spy
+  cr_term_rows() { echo 24; }
+  run cr_pick_fzf "$(outside_list 7)" $'s\td'
+  [ "$output" = __QUIT__ ]
   grep -qx 'Ohne claude-remote (nicht attachbar):' "$BATS_TEST_TMPDIR/fzf-args"
-  grep -qx '  ○ a #1' "$BATS_TEST_TMPDIR/fzf-args"
-  grep -qx '  ○ b #2' "$BATS_TEST_TMPDIR/fzf-args"
+  [ "$(grep -c '^  ○ job-' "$BATS_TEST_TMPDIR/fzf-args")" -eq 7 ]
+  run grep -e '--preview' "$BATS_TEST_TMPDIR/fzf-args"
+  [ "$status" -ne 0 ]
+}
+
+@test "cr_pick_fzf: a longer list goes whole into the pane and leaves the header" {
+  fzf_spy
+  cr_term_rows() { echo 24; }
+  run cr_pick_fzf "$(outside_list 8)" $'s\td'
+  [ "$output" = __QUIT__ ]
+  grep -q -e '^--preview=' "$BATS_TEST_TMPDIR/fzf-args"
+  grep -q -e '^--header=claude-remote — Enter: attach' "$BATS_TEST_TMPDIR/fzf-args"
+  run grep -e 'job-' "$BATS_TEST_TMPDIR/fzf-args"
+  [ "$status" -ne 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/fzf-pane")" = "$(outside_list 8)" ]
+}
+
+# rows_in_pane <height>: what cr_term_rows answers inside a tmux pane of that height. A
+# pane, because it asks /dev/tty, which a test run need not have: it would then answer 24
+# whatever the terminal, or a stubbed stty, says.
+rows_in_pane() {
+  rm -f "$BATS_TEST_TMPDIR/rows"
+  $CR_TMUX new-session -d -s rows -x 80 -y "$1" \
+    "exec /bin/bash -c '. \"$REPO_ROOT/lib/claude-remote-lib.sh\"; cr_term_rows >\"$BATS_TEST_TMPDIR/rows\"; sleep 30'"
+  cr_await 10 test -s "$BATS_TEST_TMPDIR/rows"
+  # nothing is answered should tmux not have given the pane that height
+  [ "$($CR_TMUX display-message -p -t rows '#{pane_height}')" = "$1" ] && cat "$BATS_TEST_TMPDIR/rows"
+  $CR_TMUX kill-session -t rows
+}
+
+@test "cr_pick_fzf opens without delay on a long list in macOS' own bash" {
+  # bash 3.2, which the iPad's forced command gets, takes 9.5 s for a \${list//pattern/}
+  # on these 60 rows, and the picker would stand still for that long on every redraw.
+  fzf_spy
+  CR_COLOR=1 cr_footnote < <(for i in $(seq 101 160); do
+    outside_row "$i" proj Thinking 12 opus "Ein ziemlich langer Session-Titel Nummer $i" SDK
+  done) >"$BATS_TEST_TMPDIR/list"
+  SECONDS=0
+  run /bin/bash -c '. "$1"; cr_pick_fzf "$(cat "$2")" x' _ "$REPO_ROOT/lib/claude-remote-lib.sh" "$BATS_TEST_TMPDIR/list"
+  [ "$SECONDS" -lt 5 ]
+  [ "$output" = __QUIT__ ]
+  [ "$(grep -c 'Session-Titel' "$BATS_TEST_TMPDIR/fzf-pane")" -eq 60 ]
+}
+
+@test "cr_term_rows answers the height of the terminal" {
+  $CR_TMUX new-session -d -s keep \; set-option -g status off
+  [ "$(rows_in_pane 40)" = 40 ]
+  [ "$(rows_in_pane 13)" = 13 ]
+}
+
+@test "cr_term_rows answers 24 when the terminal does not say" {
+  $CR_TMUX new-session -d -s keep \; set-option -g status off
+  for answer in "echo 0 0" "echo" "echo unknown" "exit 1"; do
+    stub stty "$answer" >/dev/null
+    [ "$(rows_in_pane 40)" = 24 ]
+  done
+}
+
+@test "real fzf: many outside sessions leave every entry visible and can be paged through" {
+  # What only fzf itself can show: in the header, 25 of them pushed every session off a
+  # 24-row screen while Enter still attached to the invisible one, and five were cut.
+  command -v fzf >/dev/null || skip "fzf not installed"
+  outside_list 25 >"$BATS_TEST_TMPDIR/list"
+  cat >"$BATS_TEST_TMPDIR/ui" <<SH
+#!/bin/bash
+set -u
+export SHELL=/usr/bin/false # fzf runs the pane's command through it unless told otherwise
+. '$REPO_ROOT/lib/claude-remote-lib.sh'
+cr_pick_fzf "\$(cat '$BATS_TEST_TMPDIR/list')" \$'live-1\tlive-eins' \$'live-2\tlive-zwei' >'$BATS_TEST_TMPDIR/picked'
+sleep 30
+SH
+  chmod +x "$BATS_TEST_TMPDIR/ui"
+  $CR_TMUX new-session -d -s ui -x 80 -y 24 "exec /bin/bash '$BATS_TEST_TMPDIR/ui'"
+  screen() { $CR_TMUX capture-pane -p -t ui; }
+  shows() { screen | grep -qF -- "$1"; }
+  cr_await 10 shows '#1001'
+  shows live-eins
+  shows live-zwei
+  shows '＋ neue Session'
+  shows 'Ohne claude-remote (nicht attachbar):'
+  run shows '#1025'
+  [ "$status" -ne 0 ]
+  # Every single one comes up on the way down and again on the way up: a page as high as
+  # the pane would skip one each time, because the fixed heading takes a line of it.
+  page_until() { # <key> <text>: press <key> until <text> shows, noting what was on screen
+    local before _
+    screen >"$BATS_TEST_TMPDIR/seen"
+    for _ in $(seq 1 30); do
+      shows "$2" && return 0
+      before="$(screen)"
+      $CR_TMUX send-keys -t ui "$1"
+      changed() { [ "$(screen)" != "$before" ]; }
+      cr_await 10 changed
+      screen >>"$BATS_TEST_TMPDIR/seen"
+    done
+    return 1
+  }
+  seen() { grep -o '#10[0-9][0-9]' "$BATS_TEST_TMPDIR/seen" | sort -u | wc -l; }
+  page_until C-f '#1025'
+  [ "$(seen)" -eq 25 ]
+  shows 'Ohne claude-remote (nicht attachbar):'
+  shows live-eins
+  page_until C-b '#1001'
+  [ "$(seen)" -eq 25 ]
+  $CR_TMUX send-keys -t ui Down Enter
+  cr_await 10 test -s "$BATS_TEST_TMPDIR/picked"
+  [ "$(cat "$BATS_TEST_TMPDIR/picked")" = live-2 ]
 }
 
 @test "--list with only outside sessions: nothing on stdout, the list on stderr" {

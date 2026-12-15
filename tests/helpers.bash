@@ -30,6 +30,8 @@ cr_setup() {
   # The direnv limits start from their defaults, whatever the developer's shell set.
   export CR_LOGIN_SHELL=0
   unset CR_DIRENV_TIMEOUT CR_DIRENV_HOLD
+  # The developer's own fzf look would move what the tests of the real fzf read.
+  unset FZF_DEFAULT_OPTS FZF_DEFAULT_OPTS_FILE
   # Never reach the real anchor: pgrep/launchctl are pinned to `true`; tests that need a
   # working one install a `stub`. CR_ANCHOR_WAIT keeps the give-up path short.
   export CR_PGREP=true CR_LAUNCHCTL=true CR_ANCHOR_WAIT=2

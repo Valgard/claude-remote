@@ -2355,6 +2355,17 @@ cr_pick_numbered() {
   esac
 }
 
+# cr_term_rows: the height of the terminal, 24 when there is none to ask or it does not say.
+cr_term_rows() {
+  local size
+  size="$({ stty size </dev/tty; } 2>/dev/null)" || size=""
+  size=${size%% *}
+  case $size in
+    "" | 0 | *[!0-9]*) size=24 ;;
+  esac
+  printf '%s\n' "$size"
+}
+
 # cr_pick_fzf <footnote> <menu-line>...
 # Presents the menu via fzf (interactive, uses /dev/tty), and echoes a selection
 # TOKEN on stdout: a tmux session name, __NEW__, __RELOAD__ (Ctrl-R, re-fetch the
@@ -2364,17 +2375,37 @@ cr_pick_numbered() {
 # field 1. With --expect=ctrl-r,ctrl-x,ctrl-t, fzf prints the pressed key on line 1 (empty
 # for a plain Enter) and the selected line on line 2 — so Ctrl-X carries the
 # highlighted target along, exactly like Enter does for attach.
+# The footnote goes into the header while it takes up to a third of the screen, else into
+# a scrollable pane of that size below the menu. fzf neither scrolls nor limits a header:
+# a long one pushes every entry off the screen while Enter still picks the invisible one,
+# and its own end is cut. The pane's command prints CR_FZF_OUTSIDE, so no text of it is
+# ever parsed by a shell, and runs in sh rather than the login shell. `~1` keeps the
+# heading in place while the rest scrolls; a full page would therefore skip one row each
+# time (fzf scrolls by the pane's height, heading included), so the keys go by half pages.
 cr_pick_fzf() {
   local footnote="$1"
   shift
   local header="claude-remote — Enter: attach · Ctrl-X: beenden · Ctrl-R: aktualisieren · Ctrl-T: Server neu starten · ESC: beenden"
-  [ -n "$footnote" ] && header="${header}"$'\n'"${footnote}"
+  local opts=(--ansi --delimiter=$'\t' --with-nth='2..' --prompt='Session> ' --reverse
+    --no-multi --expect='ctrl-r,ctrl-x,ctrl-t')
+  local rows
+  # Not by stripping all but the newlines with ${…//…/}: bash 3.2 takes seconds for that.
+  rows="$(printf '%s\n' "$footnote" | wc -l)"
+  if [ $((rows * 3)) -gt "$(cr_term_rows)" ]; then
+    # shellcheck disable=SC2016 # expanded by the pane's sh, not here
+    opts+=(--preview='printf "%s\n" "$CR_FZF_OUTSIDE"'
+      --preview-window='default,down,33%,border-top,~1'
+      --preview-label=' Ctrl-F/Ctrl-B: blättern '
+      --bind='ctrl-f:preview-half-page-down,ctrl-b:preview-half-page-up')
+  elif [ -n "$footnote" ]; then
+    header="${header}"$'\n'"${footnote}"
+  fi
   local lines=()
   [ "$#" -gt 0 ] && lines=("$@")
   lines+=("__NEW__"$'\t'"＋ neue Session")
   local out key chosen sess
-  out="$(printf '%s\n' "${lines[@]}" | fzf --ansi --delimiter=$'\t' --with-nth='2..' \
-    --prompt='Session> ' --header="$header" --reverse --no-multi --expect=ctrl-r,ctrl-x,ctrl-t)" || true
+  out="$(printf '%s\n' "${lines[@]}" |
+    CR_FZF_OUTSIDE="$footnote" SHELL=/bin/sh fzf "${opts[@]}" --header="$header")" || true
   {
     IFS= read -r key
     IFS= read -r chosen

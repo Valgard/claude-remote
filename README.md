@@ -228,7 +228,8 @@ are shortened with `…`, and the column adapts to the widest name on screen.
 
 Claude sessions that run outside claude-remote cannot be attached. When `abtop` sees
 any, they are listed as plain text under a heading of their own, not as entries to
-choose: above the sessions with `fzf`, below them in the numbered menu.
+choose: above the sessions with `fzf` (below them once the list is long), below them in
+the numbered menu.
 
 ```
 Ohne claude-remote (nicht attachbar):
@@ -238,7 +239,13 @@ Ohne claude-remote (nicht attachbar):
 
 The name is the session's title, or the project if it has none. The last column says
 where the session comes from: `Terminal` for an interactive `claude` typed into a shell,
-`SDK` for one that a program runs (the Agent SDK or `claude -p`), otherwise the origin as Claude Code names it (e.g. `claude-desktop`), or `—` if unknown.
+`SDK` for one that a program runs (the Agent SDK or `claude -p`), otherwise the origin as
+Claude Code names it (e.g. `claude-desktop`), or `—` if unknown.
+
+With `fzf`, a list that would take more than a third of the screen moves into a pane of
+its own below the sessions, so it never hides the ones you can attach. Scroll it by half a
+page with `Ctrl-F` and `Ctrl-B`, or line by line with `Shift-↓` and `Shift-↑`; moving in
+the menu takes it back to the top.
 
 Glyphs: `►` executing/thinking · `◐` waiting · `○` idle. On a terminal the glyph
 and context-% are colour-coded (green/yellow/red); `--list` output stays plain for
