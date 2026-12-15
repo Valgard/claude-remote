@@ -17,12 +17,14 @@ teardown() {
 }
 
 need_fzf() { command -v fzf >/dev/null || skip "fzf not installed"; }
-sessions() { $UI_TMUX list-sessions -F '#{session_name}' | grep -vx ui | LC_ALL=C sort; }
+# The test's own server, also where CR_TMUX is a stand-in.
+main_tmux() { $CR_REAL_TMUX -f /dev/null -L "$CR_SOCKET" "$@"; }
+sessions() { main_tmux list-sessions -F '#{session_name}' | LC_ALL=C sort; }
 
 # menu_open: the menu in fzf, with one_session's ABC-123 highlighted.
 menu_open() {
   on_terminal 'claude-remote --pick'
-  cr_await 10 shows '＋ neue Session'
+  cr_await 10 shows 'ABC-123'
 }
 # new_session_in <input>: choose "neue Session" and answer the directory prompt.
 new_session_in() {
@@ -70,7 +72,7 @@ readable() {
 exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
   menu_open
   keys C-x
-  cr_await 5 shows 'Session Projects-1 beenden? [j/N]'
+  cr_await 5 shows 'Session ABC-123 (Projects-1) beenden? [j/N]'
   keys j Enter
   readable 'Konnte Projects-1 nicht beenden'
 }
@@ -86,15 +88,22 @@ exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
 }
 
 @test "fzf menu: an attach tmux refuses is said before the menu covers it" {
-  # The pane is inside tmux itself, so the real refusal is at hand; for an entry of the
-  # menu and for a new session alike.
+  # tmux refuses a client that sits in a pane of the same server, so for once the menu runs
+  # there (and is an entry itself). For an entry and for a new session alike.
   need_fzf
   one_session
   export CR_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET"
+  UI_SOCKET="$CR_SOCKET"
   menu_open
+  keys ABC
+  cr_await 2 shows '1/3' # fzf searches in the background: an Enter right away is too early
   keys Enter
   readable 'sessions should be nested with care'
-  new_session_in vorhanden
+  keys neue
+  cr_await 2 shows '1/3'
+  keys Enter
+  cr_await 5 shows 'Verzeichnis (leer ='
+  keys vorhanden Enter
   readable 'sessions should be nested with care'
 }
 
@@ -119,19 +128,19 @@ exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
   export CR_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET"
   $CR_TMUX send-keys -t =Projects-1: 'BILD-DER-SESSION' # echoed by the pane's terminal
   on_terminal "unset TMUX; /bin/bash '$REPO_ROOT/bin/claude-remote' --pick"
-  clients() { [ "$($UI_TMUX list-clients -t =Projects-1 2>/dev/null | wc -l)" -eq "$1" ]; }
+  clients() { [ "$(main_tmux list-clients -t =Projects-1 2>/dev/null | wc -l)" -eq "$1" ]; }
   for _ in 1 2; do
     cr_await 10 shows 'ABC-123'
     keys Enter
     cr_await 5 clients 1
     cr_await 5 shows 'BILD-DER-SESSION'
-    $UI_TMUX detach-client -s =Projects-1
+    main_tmux detach-client -s =Projects-1
     cr_await 5 clients 0
     cr_await 5 shows 'Session>'
   done
   # And a question after it waits.
   keys C-x
-  cr_await 5 shows 'Session Projects-1 beenden? [j/N]'
+  cr_await 5 shows 'Session ABC-123 (Projects-1) beenden? [j/N]'
   sleep 1
   run shows 'Session>'
   [ "$status" -ne 0 ]
@@ -154,10 +163,10 @@ exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
   cr_await 5 test -s "$ATTACH_LOG"
   cr_await 5 shows 'ABC-123'
   keys C-x
-  cr_await 5 shows 'Session Projects-1 beenden? [j/N]'
+  cr_await 5 shows 'Session ABC-123 (Projects-1) beenden? [j/N]'
   sleep 1
   keys j Enter
-  gone() { ! $UI_TMUX has-session -t =Projects-1 2>/dev/null; }
+  gone() { ! main_tmux has-session -t =Projects-1 2>/dev/null; }
   cr_await 5 gone
 }
 
@@ -172,18 +181,350 @@ exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
   [ "$(sessions)" = "Projects-1" ]
 }
 
-@test "menu: it says at once that it is loading, and cleans that up" {
-  # abtop takes seconds, and until then an iPad showed nothing but a cursor.
+# --- the list at once, the rest later ---------------------------------------------------
+
+# slow_abtop <seconds>: the abtop there is, answering only after that time. Its pid and the
+# number of its calls are in abtop.pid and abtop.calls.
+slow_abtop() {
+  local real="$CR_ABTOP"
+  CR_ABTOP="$(stub abtop-late "echo \$\$ >'$BATS_TEST_TMPDIR/abtop.pid'; echo x >>'$BATS_TEST_TMPDIR/abtop.calls'
+sleep $1; exec '$real' \"\$@\"")"
+  export CR_ABTOP
+}
+# three_sessions: entries eins, zwei, drei (newest first: drei on top), which abtop reports
+# in another order, and an attach_spy.
+three_sessions() {
+  local n pid rows=""
+  for n in eins zwei drei; do
+    pid="$(cr_make_session "s-$n")"
+    $CR_TMUX select-pane -t "s-$n" -T "✳ Titel $n"
+    rows="$rows{ \"agent_cli\":\"claude\",\"pid\":$pid,\"project_name\":\"p\",\"status\":\"Waiting\",\"model\":\"opus\",\"context_percent\":5,\"current_task\":\"\" },"
+    sleep 1.1 # tmux knows the creation to the second
+  done
+  printf '{ "sessions": [%s] }\n' "${rows%,}" >"$BATS_TEST_TMPDIR/three.json"
+  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/three.json"
+  attach_spy
+}
+entries() { screen | grep -o 'Titel [a-z]*' | tr '\n' ' '; }
+
+@test "fzf menu: the sessions are there at once, and abtop's details follow" {
   need_fzf
   one_session
-  real="$CR_ABTOP"
-  export CR_ABTOP="$(stub abtop-late "sleep 3; exec '$real' \"\$@\"")"
+  slow_abtop 4
+  for sh in bash /bin/bash; do # the update runs in the bash of the PATH, the iPad's is 3.2
+    [ "$sh" = bash ] || ln -sf /bin/bash "$STUB_BIN/bash"
+    on_terminal "$sh '$REPO_ROOT/bin/claude-remote' --pick"
+    cr_await 2 shows 'ABC-123 (Projects-1)'
+    shows '＋ neue Session'
+    shows 'Status wird geladen …'
+    shows 'ESC: beenden'
+    cr_await 8 shows '5% opus'
+    shows 'ABC-123 #'
+    shows '＋ neue Session'
+    run shows 'Status wird geladen'
+    [ "$status" -ne 0 ]
+    run shows '(Projects-1)'
+    [ "$status" -ne 0 ]
+    $UI_TMUX kill-session -t ui
+  done
+}
+
+@test "fzf menu: the details move neither the entries nor the choice" {
+  need_fzf
+  three_sessions
+  slow_abtop 3
+  on_terminal 'claude-remote --pick'
+  cr_await 2 shows 'Titel eins'
+  [ "$(entries)" = 'Titel drei Titel zwei Titel eins ' ]
+  keys Down
+  cr_await 8 shows '5% opus'
+  [ "$(entries)" = 'Titel drei Titel zwei Titel eins ' ]
+  keys Enter
+  cr_await 5 test -s "$ATTACH_LOG"
+  [ "$(cat "$ATTACH_LOG")" = "attach -t s-zwei" ]
+}
+
+@test "fzf menu: the cursor stays on its session when others came and went meanwhile" {
+  need_fzf
+  three_sessions
+  slow_abtop 3
+  for at in zwei neu; do
+    rm -f "$ATTACH_LOG"
+    on_terminal 'claude-remote --pick'
+    cr_await 2 shows 'Titel eins'
+    if [ "$at" = zwei ]; then keys Down; else keys Down Down Down Down Down; fi # below drei, or the last entry
+    if [ "$at" = zwei ]; then main_tmux kill-session -t s-drei; fi
+    pid="$(main_tmux new-session -d -P -F '#{pane_pid}' -s "s-dazu-$at" -- claude)"
+    main_tmux select-pane -t "s-dazu-$at" -T "✳ Titel dazu"
+    jq --argjson p "$pid" '.sessions = [(.sessions[0] | .pid = $p)] + .sessions' "$ABTOP_FIXTURE" >"$BATS_TEST_TMPDIR/more.json"
+    cp "$BATS_TEST_TMPDIR/more.json" "$ABTOP_FIXTURE"
+    cr_await 8 shows '5% opus'
+    cr_await 3 shows 'Titel dazu'
+    keys Enter
+    if [ "$at" = zwei ]; then
+      cr_await 5 test -s "$ATTACH_LOG"
+      [ "$(cat "$ATTACH_LOG")" = "attach -t s-zwei" ]
+    else
+      cr_await 5 shows 'Verzeichnis (leer ='
+    fi
+    $UI_TMUX kill-session -t ui
+  done
+}
+
+@test "fzf menu: a session that ended meanwhile keeps its line, and says so" {
+  # Otherwise its neighbour stands under the cursor of somebody about to press Enter.
+  need_fzf
+  three_sessions
+  slow_abtop 3
+  on_terminal 'claude-remote --pick'
+  cr_await 2 shows 'Titel eins'
+  keys Down
+  main_tmux kill-session -t s-zwei
+  cr_await 8 shows '5% opus'
+  shows 'Titel zwei (s-zwei) — beendet'
+  [ "$(entries)" = 'Titel drei Titel zwei Titel eins ' ]
+  keys Enter
+  cr_await 5 test -s "$ATTACH_LOG"
+  [ "$(cat "$ATTACH_LOG")" = "attach -t s-zwei" ] # which tmux then refuses
+}
+
+@test "fzf menu: while a search is typed the entries stay as they are" {
+  # fzf ranks by the text of an entry, and the details change it: another session would
+  # move under the cursor, or the one found by its tmux name be gone.
+  need_fzf
+  local long short
+  long="$(cr_make_session projects-111)"
+  short="$(cr_make_session ab)"
+  main_tmux select-pane -t projects-111 -T '✳ Umbau Menü'
+  main_tmux select-pane -t ab -T '✳ Umbau Doku'
+  printf '{ "sessions": [%s] }' "$(for p in "$long" "$short"; do
+    printf '%s{ "agent_cli":"claude","pid":%s,"project_name":"p","status":"Waiting","model":"opus","context_percent":5,"current_task":"%s" }' \
+      "$([ "$p" = "$long" ] || echo ,)" "$p" "$([ "$p" = "$long" ] || echo 'Bash: make test und so')"
+  done)" >"$BATS_TEST_TMPDIR/rank.json"
+  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/rank.json"
+  attach_spy
+  slow_abtop 2
+  for search in umbau 'projects-'; do
+    rm -f "$ATTACH_LOG"
+    on_terminal 'claude-remote --pick'
+    cr_await 2 shows 'Umbau Menü'
+    keys "$search"
+    sleep 0.4
+    before="$(screen | grep 'Umbau')"
+    cr_await 8 shows 'Details nach Ctrl-R'
+    sleep 0.3
+    [ "$(screen | grep 'Umbau')" = "$before" ]
+    keys Enter
+    cr_await 5 test -s "$ATTACH_LOG"
+    case $search in
+      umbau) [ "$(cat "$ATTACH_LOG")" = "attach -t ab" ] ;;
+      *) [ "$(cat "$ATTACH_LOG")" = "attach -t projects-111" ] ;;
+    esac
+    $UI_TMUX kill-session -t ui
+  done
+}
+
+@test "fzf menu: two claudes in one session keep both their lines" {
+  need_fzf
+  one_session
+  second="$(main_tmux split-window -d -P -F '#{pane_pid}' -t Projects-1 -- claude)"
+  main_tmux list-panes -t Projects-1 -F '#{pane_id}' | tail -1 | while read -r p; do main_tmux select-pane -d -t "$p" -T '✳ Nebenan'; done
+  jq --argjson p "$second" '.sessions += [.sessions[0] | .pid = $p]' "$ABTOP_FIXTURE" >"$BATS_TEST_TMPDIR/two.json"
+  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/two.json"
+  on_terminal 'claude-remote --pick'
+  cr_await 8 shows "#$second"
+  [ "$(screen | grep -c '5% opus')" -eq 2 ]
+}
+
+@test "fzf menu: the first list holds a session whose claude is not in the active pane" {
+  need_fzf
+  cd "$BATS_TEST_TMPDIR"
+  one="$(claude-remote --no-attach -l daneben 2>/dev/null)"
+  claude-remote --no-attach -l anderes 2>/dev/null
+  main_tmux split-window -t "$one" -- sh
+  export CR_ABTOP="$(stub abtop-slow 'exec sleep 60')"
+  on_terminal 'claude-remote --pick'
+  cr_await 3 shows 'anderes-'
+  shows "$one"
+}
+
+@test "fzf menu: an update that fails leaves the list there is, and says so" {
+  need_fzf
+  one_session
+  real_awk="$(command -v awk)"
+  for broken in base64 awk bash; do
+    case $broken in
+      base64) stub base64 'exit 1' >/dev/null ;;
+      awk) stub awk "case \"\$*\" in *CR_FZF_SHOWN*) exit 2 ;; esac; exec '$real_awk' \"\$@\"" >/dev/null ;;
+      bash) # for the update alone: the stubs need theirs, this one included
+        printf '#!/bin/sh\ncase "$*" in *cr_fzf_update*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v bash)" >"$STUB_BIN/bash"
+        chmod +x "$STUB_BIN/bash"
+        ;;
+    esac
+    on_terminal "/bin/bash '$REPO_ROOT/bin/claude-remote' --pick"
+    cr_await 5 shows 'nicht verfügbar'
+    shows 'ABC-123 (Projects-1)'
+    shows 'ESC: beenden'
+    run shows 'Status wird geladen'
+    [ "$status" -ne 0 ]
+    $UI_TMUX kill-session -t ui
+    rm "$STUB_BIN/$broken"
+  done
+}
+
+@test "fzf menu: Ctrl-B moves within the search where there is no pane to scroll" {
+  need_fzf
+  one_session
+  on_terminal 'claude-remote --pick'
+  cr_await 8 shows '5% opus'
+  keys ab C-b X
+  cr_await 2 shows 'Session> aXb'
+}
+
+@test "an fzf that fails on the first draw still gets the numbered menu with all details" {
+  one_session
+  real_fzf="$(command -v fzf)"
+  stub fzf "case \$1 in --filter*) exit 1 ;; esac; cat >/dev/null; exit 2" >/dev/null
+  on_terminal 'claude-remote --pick'
+  cr_await 10 shows 'Auswahl:'
+  shows 'fzf ist ausgefallen'
+  shows '5% opus'
+}
+
+@test "fzf menu: no key is lost while the details arrive" {
+  # fzf drops every key while it follows the cursor to its entry in a new list, which it
+  # therefore does only when the entries have changed. Typed across the arrival.
+  need_fzf
+  one_session
+  for wait in 0 0.1 0.2 0.3 0.4 0.5; do
+    on_terminal 'claude-remote --pick'
+    cr_await 5 shows 'ABC-123'
+    sleep "$wait"
+    for c in a b c d e f g h i j; do keys "$c"; done
+    cr_await 3 shows 'Session> abcdefghij'
+    $UI_TMUX kill-session -t ui
+  done
+}
+
+@test "fzf menu: a search typed meanwhile stays" {
+  need_fzf
+  three_sessions
+  slow_abtop 3
+  on_terminal 'claude-remote --pick'
+  cr_await 2 shows 'Titel eins'
+  keys eins
+  cr_await 2 shows '1/4'
+  cr_await 8 shows 'Details nach Ctrl-R'
+  shows 'Session> eins'
+  [ "$(entries)" = 'Titel eins ' ]
+  keys Enter
+  cr_await 5 test -s "$ATTACH_LOG"
+  [ "$(cat "$ATTACH_LOG")" = "attach -t s-eins" ]
+}
+
+@test "fzf menu: an entry can be chosen before abtop has answered, and abtop ends then" {
+  # It reads hundreds of MB each time, so a menu that is left must not leave one behind.
+  need_fzf
+  one_session
+  slow_abtop 30
+  on_terminal 'claude-remote --pick'
+  cr_await 2 shows 'ABC-123 (Projects-1)'
+  cr_await 3 test -s "$BATS_TEST_TMPDIR/abtop.pid"
+  pid="$(cat "$BATS_TEST_TMPDIR/abtop.pid")"
+  kill -0 "$pid"
+  keys Enter
+  cr_await 2 test -s "$ATTACH_LOG"
+  gone() { ! kill -0 "$pid" 2>/dev/null; }
+  cr_await 3 gone
+}
+
+@test "fzf menu: what abtop knows besides joins the header, or a pane of its own" {
+  need_fzf
+  one_session
+  local f="$ABTOP_FIXTURE" n
+  for n in 3 12; do
+    jq --argjson n "$n" '.sessions += [range($n) as $i | .sessions[0] | .pid = 990000 + $i | .project_name = "draussen\($i)"]' "$f" >"$BATS_TEST_TMPDIR/out.json"
+    for ((i = 0; i < n; i++)); do echo running >"$FAKE_PS_DIR/$((990000 + i)).lstart"; done
+    export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/out.json"
+    on_terminal 'claude-remote --pick'
+    cr_await 8 shows 'draussen0'
+    shows 'Ohne claude-remote (nicht attachbar):'
+    shows 'ABC-123 #'
+    if [ "$n" -eq 12 ]; then
+      shows 'blättern'
+      keys C-f C-f C-f
+      cr_await 3 shows 'draussen11'
+      shows 'Ohne claude-remote (nicht attachbar):'
+    else
+      run shows 'blättern'
+      [ "$status" -ne 0 ]
+    fi
+    $UI_TMUX kill-session -t ui
+  done
+}
+
+@test "fzf menu: an abtop that takes too long leaves the list as it is, with the reason" {
+  need_fzf
+  one_session
+  slow_abtop 30
+  export CR_ABTOP_TIMEOUT=1
+  on_terminal 'claude-remote --pick'
+  cr_await 2 shows 'Status wird geladen …'
+  cr_await 8 shows '(abtop braucht länger als 1 s — reduzierte Anzeige)'
+  shows 'ABC-123 (Projects-1)'
+  run shows 'Status wird geladen'
+  [ "$status" -ne 0 ]
+  keys C-r # asks again
+  cr_await 3 shows 'Status wird geladen …'
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/abtop.calls")" -eq 2 ]
+}
+
+@test "fzf menu: no text of a session is run or read as a command of fzf" {
+  need_fzf
+  one_session
+  evil="a') + abort \$(touch $BATS_TEST_TMPDIR/pwned) \`touch $BATS_TEST_TMPDIR/pwned\` {1} ~ ] }"
+  $CR_REAL_TMUX -f /dev/null -L "$CR_SOCKET" select-pane -t Projects-1 -T "✳ $evil"
+  jq --arg t "$evil" '.sessions[0].current_task = $t | .sessions += [.sessions[0] | .pid = 999999 | .project_name = $t]' "$ABTOP_FIXTURE" >"$BATS_TEST_TMPDIR/evil.json"
+  echo running >"$FAKE_PS_DIR/999999.lstart"
+  export ABTOP_FIXTURE="$BATS_TEST_TMPDIR/evil.json"
+  on_terminal 'claude-remote --pick'
+  cr_await 8 shows '5% opus'
+  shows "a') + abort"
+  shows 'Ohne claude-remote'
+  [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
+}
+
+@test "fzf menu: the first list holds no session that is not claude's, unless there is no other" {
+  need_fzf
+  cd "$BATS_TEST_TMPDIR"
+  claude-remote --no-attach -l mein 2>/dev/null
+  $CR_TMUX new-session -d -s nur-eine-shell -- sh
+  export CR_ABTOP="$(stub abtop-slow 'exec sleep 60')"
+  on_terminal 'claude-remote --pick'
+  cr_await 3 shows 'mein-'
+  run shows 'nur-eine-shell'
+  [ "$status" -ne 0 ]
+  $UI_TMUX kill-session -t ui
+  $CR_TMUX kill-session -t "$($CR_TMUX list-sessions -F '#{session_name}' | grep '^mein-')"
+  on_terminal 'claude-remote --pick'
+  cr_await 3 shows 'nur-eine-shell'
+}
+
+@test "an fzf too old to take the details later gets the whole list, after a word" {
+  need_fzf
+  one_session
+  slow_abtop 3
+  real_fzf="$(command -v fzf)"
+  stub fzf "case \"\$*\" in *every\\(*|*id-nth*) echo 'unknown option' >&2; exit 2 ;; esac
+exec '$real_fzf' \"\$@\"" >/dev/null
   on_terminal 'claude-remote --pick'
   cr_await 2 shows 'Sessions werden geladen …'
-  cr_await 10 shows 'Session>'
+  run shows 'ABC-123'
+  [ "$status" -ne 0 ]
+  cr_await 8 shows '5% opus'
   keys C-r # the same for a refresh
   cr_await 2 shows 'Sessions werden geladen …'
-  cr_await 10 shows 'Session>'
+  cr_await 8 shows '5% opus'
   keys Escape
   cr_await 5 shows 'ENDE 0'
   run shows 'Sessions werden geladen'
@@ -220,7 +561,8 @@ exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
 @test "fzf that cannot start gives way to the numbered menu, for good" {
   # It looked like ESC: the picker ended, and with it the iPad's connection.
   one_session
-  stub fzf "echo x >>'$BATS_TEST_TMPDIR/fzf-calls'; cat >/dev/null; echo 'unknown option: --neu' >&2; exit 2" >/dev/null
+  stub fzf "case \$1 in --filter*) exit 2 ;; esac # what it can do is asked once
+echo x >>'$BATS_TEST_TMPDIR/fzf-calls'; cat >/dev/null; echo 'unknown option: --neu' >&2; exit 2" >/dev/null
   on_terminal 'claude-remote --pick'
   cr_await 10 shows 'Auswahl:'
   shows 'unknown option: --neu'
@@ -285,7 +627,7 @@ ends_without_terminal() {
   one_session
   stub fzf 'cat >/dev/null; exit 2' >/dev/null
   export CR_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET"
-  clients() { [ "$($UI_TMUX list-clients -t =Projects-1 2>/dev/null | wc -l)" -eq 1 ]; }
+  clients() { [ "$(main_tmux list-clients -t =Projects-1 2>/dev/null | wc -l)" -eq 1 ]; }
   for sh in /bin/bash bash; do
     for at in menu directory kill attach; do
       menu_without_hangup "env -u TMUX $sh"

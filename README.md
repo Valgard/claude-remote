@@ -226,7 +226,7 @@ directory it was launched from. The title is read from the session's own termina
 title where possible, so a `/rename` shows up in the picker within a couple of
 seconds. Two sessions in the same directory are told apart by
 their title where there is one — otherwise they differ only in the `#pid`. A `-l` label is not shown here; it lives on in
-the tmux session name, which stays the attach key. Names longer than 38 characters
+the tmux session name, which stays the attach key and stands in brackets until the details are there. Names longer than 38 characters
 are shortened with `…`, and the column adapts to the widest name on screen.
 
 Claude sessions that run outside claude-remote cannot be attached. When `abtop` sees
@@ -271,7 +271,14 @@ without the other columns, if `abtop` is not
 installed or produces no output, takes longer than 20 seconds (`CR_ABTOP_TIMEOUT`, `0` for
 no limit), or reports no session although a pane runs `claude` (it does that when the `ps`
 it relies on does not work); a note names the reason. `abtop` reads the transcripts of all
-running sessions each time, so on a busy Mac the list takes a few seconds; the picker says
+running sessions each time, so on a busy Mac that takes a few seconds.
+
+With `fzf` 0.73 or newer the picker does not wait for it: it opens at once with the titles
+tmux knows, and you can choose right away. Status, context and model follow when `abtop` has
+answered (`Status wird geladen …` until then). No entry changes its place meanwhile, and one
+whose session has ended says `— beendet`. While you search, the list stays as it is; `Ctrl-R`
+reads it anew, without the search, and brings the details. With
+an older `fzf` and in the numbered menu the whole list comes at the end, and the picker says
 that it is loading meanwhile.
 
 **Works locally and over SSH.** When invoked via the restricted `command=` key, SSH closes automatically when the user presses `q` (the picker exits → SSH session ends).

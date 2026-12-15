@@ -312,8 +312,12 @@ fi
 # here-strings, for which bash 3.2 (the one an SSH forced command finds) writes a file.
 # Only the restart needs one, its snapshot, and refuses without it.
 export CR_COLOR=1
-use_fzf=""
-if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then use_fzf=1; fi
+# at_once: fzf opens with what tmux knows, and gets abtop's details when they are there.
+use_fzf="" at_once=""
+if command -v fzf >/dev/null 2>&1 && [ -t 1 ]; then
+  use_fzf=1
+  if cr_fzf_can_update; then at_once=1; fi
+fi
 # covered: fzf's next draw would cover what was just printed, so let it be read first. The
 # numbered menu is printed below it.
 covered() { [ -z "$use_fzf" ] || cr_pause; }
@@ -325,6 +329,8 @@ while true; do
   if [ "${#known[@]}" -gt 0 ]; then
     cr_read_menu "${known[@]}"
     known=()
+  elif [ -n "$use_fzf" ] && [ -n "$at_once" ]; then
+    cr_read_menu_at_once
   else
     loading on
     cr_read_menu
@@ -349,9 +355,12 @@ while true; do
     rc=0
     selection="$(cr_pick_fzf "${pick_args[@]}")" || rc=$?
     if [ "$rc" -ne 0 ]; then
+      # The list for a menu that gets its details later is too little for one that does not.
+      again="$CR_PENDING"
       # Not the same as ESC: ending here would close the iPad's connection.
       echo "(fzf ist ausgefallen, Status $rc — weiter mit dem einfachen Menü)" >&2
       use_fzf=""
+      [ -z "$again" ] || continue
     fi
   fi
   if [ -z "$use_fzf" ]; then
@@ -404,7 +413,7 @@ while true; do
       # The session is the tab-suffix. Confirm before the (destructive) kill, default No.
       # Loop continues → redraw.
       session="${selection#*$'\t'}"
-      cr_answer -p "$(printf 'Session %s beenden? [j/N] ' "$session")" yn || yn=""
+      cr_answer -p "$(printf 'Session %s beenden? [j/N] ' "$(cr_plain_label "$session")")" yn || yn=""
       case "$yn" in
         j | J | y | Y)
           cr_kill_session "$session" || {

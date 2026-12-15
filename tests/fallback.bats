@@ -86,6 +86,15 @@ JSON
   [[ "$output" == *") Umbau: Menü & (Liste) (mit-titel)"* ]]
 }
 
+@test "without abtop the newest session stands on top, as abtop lists them" {
+  for s in b-alt a-mittel c-neu; do
+    cr_make_session "$s" >/dev/null
+    sleep 1.1 # tmux knows the creation to the second
+  done
+  CR_ABTOP=false run --separate-stderr claude-remote --list
+  [ "$(cut -f1 <<<"$output" | tr '\n' ' ')" = 'c-neu a-mittel b-alt ' ]
+}
+
 @test "without abtop --attach finds a session by its title, too" {
   one_session
   cr_make_session andere >/dev/null

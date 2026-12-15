@@ -92,6 +92,16 @@ menus_drawn() { grep -c 'Claude-Sessions:' <<<"$output"; }
   [ "$(menus_drawn)" -eq 3 ]
 }
 
+@test "the question before a session is ended names it as the list does" {
+  # The list with abtop's details shows the title, not the tmux name.
+  source "$REPO_ROOT/lib/claude-remote-lib.sh"
+  one_session
+  cr_make_session ohne-titel >/dev/null
+  [ "$(cr_plain_label Projects-1)" = 'ABC-123 (Projects-1)' ]
+  [ "$(cr_plain_label ohne-titel)" = 'ohne-titel' ]
+  [ "$(cr_plain_label gibt-es-nicht)" = 'gibt-es-nicht' ]
+}
+
 # --- no file can be created, e.g. the disk is full --------------------------------------
 
 # no_files <command…>: run it, and all it starts, with every creation of a file denied.
@@ -180,6 +190,19 @@ exec '$real_awk' \"\$@\"" >/dev/null
     [[ "$CR_FOOTNOTE" == *"awk: kein Speicher"* ]]
     [ ! -s "$BATS_TEST_TMPDIR/terminal" ]
   done
+}
+
+@test "cr_read_menu_at_once speaks of details to come, cr_read_menu does not" {
+  source "$REPO_ROOT/lib/claude-remote-lib.sh"
+  one_session
+  export CR_ABTOP="$(stub abtop-asked "echo x >'$BATS_TEST_TMPDIR/asked'; exit 1")"
+  cr_read_menu_at_once
+  [ "$CR_MENU" = "Projects-1	ABC-123 (Projects-1)" ]
+  [ -n "$CR_PENDING" ]
+  [ ! -e "$BATS_TEST_TMPDIR/asked" ]
+  cr_read_menu
+  [ -z "$CR_PENDING" ]
+  [ -e "$BATS_TEST_TMPDIR/asked" ]
 }
 
 @test "menu: a flood of errors swallows no entry" {

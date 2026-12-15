@@ -1978,10 +1978,11 @@ cr_abtop_sessions() {
 }
 
 # _cr_abtop_rows: cr_abtop_sessions' other half, one tagged line each: P abtop's pid, empty
-# once it has ended and the pid may be somebody else's, R a row, E an error of jq, and `ok` as the last line when the rows are complete. It may be
-# left behind, so neither it nor abtop may hold anything its caller waits for. That is more
-# than stderr: bash hands a subshell every descriptor it has open, e.g. the pipe of
-# cr_read_menu's `2> >(…)` as 63, so all of them are closed.
+# once it has ended and the pid may be somebody else's, R a row, E an error of jq, and
+# `ok` as the last line when the rows are complete. It may be left behind, so neither it
+# nor abtop may hold anything its caller waits for. That is more than stderr: bash hands a
+# subshell every descriptor it has open, e.g. the pipe of cr_read_menu's `2> >(…)` as 63,
+# so all of them are closed.
 _cr_abtop_rows() {
   local fd
   for fd in /dev/fd/*; do
@@ -2275,12 +2276,10 @@ cr_session_rows() {
   local abtop_rows
   abtop_rows="$(cr_abtop_sessions)" || return
   if [ -z "$abtop_rows" ]; then
-    # tmux asks the kernel, not ps. The pid in the name is cr_launch's: it finds a claude
-    # whose process is called otherwise (the native installer names the file after its
-    # version). Not `| grep -q`: that ends the pipe early, and under pipefail tmux's SIGPIPE
-    # would turn the answer round.
+    # tmux asks the kernel, not ps. Not `| grep -q`: that ends the pipe early, and under
+    # pipefail tmux's SIGPIPE would turn the answer round.
     # shellcheck disable=SC2086
-    case "$($CR_TMUX list-panes -a -F "#{||:$(cr_tmux_claude_pane_cond),#{m:*-#{pane_pid},#{session_name}}}" 2>/dev/null)" in
+    case "$($CR_TMUX list-panes -a -F "$CR_OURS_COND" 2>/dev/null)" in
       *1*) return 2 ;;
     esac
     return 0
@@ -2289,26 +2288,35 @@ cr_session_rows() {
   return 0
 }
 
-# cr_plain_sessions -> "session<TAB>title" for every tmux session on the server, Claude or
-# not (without metadata nothing tells them apart), except $CR_ANCHOR: what is known of the
-# sessions without abtop. The title is the one Claude Code gave the active pane, "" when it
-# gave none. The holding session is internal plumbing (see cr_ensure_anchor), so it is
-# neither listed nor an --attach target.
+# cr_plain_sessions [claude] -> "session<TAB>title" for the tmux sessions on the server,
+# except $CR_ANCHOR, the newest first (abtop's order, but for sessions created in the same
+# second, as a restore does): what is known of the sessions without abtop. The title is
+# the one Claude Code gave the active pane, "" when it gave none. With `claude` only those
+# known to run one in any pane (CR_OURS_SESSION_COND); without it all of them, Claude or
+# not. The holding session is internal plumbing (see cr_ensure_anchor), so it is neither
+# listed nor an --attach target.
 cr_plain_sessions() {
-  local line
+  local line claude session
   # shellcheck disable=SC2086
-  $CR_TMUX list-sessions -F '#{session_name}'$'\t''#{pane_title}' 2>/dev/null |
+  $CR_TMUX list-sessions -F "#{session_created} #{pane_pid} $CR_OURS_SESSION_COND #{session_name}"$'\t''#{pane_title}' 2>/dev/null |
+    LC_ALL=C sort -k1,1nr -k2,2nr |
     while IFS= read -r line; do
-      [ "${line%%$'\t'*}" != "$CR_ANCHOR" ] || continue
+      line=${line#* * } # past the two numbers; a session name may hold blanks
+      claude=${line%% *}
+      line=${line#* }
+      session=${line%%$'\t'*}
+      [ "$session" != "$CR_ANCHOR" ] || continue
+      [ -z "${1:-}" ] || [ "$claude" = 1 ] || continue
       cr_pane_title_clean "${line#*$'\t'}"
-      printf '%s\t%s\n' "${line%%$'\t'*}" "$CR_PANE_TITLE"
+      printf '%s\t%s\n' "$session" "$CR_PANE_TITLE"
     done
 }
 
-# cr_plain_session_lines -> cr_plain_sessions as menu lines, "session<TAB>display". The
-# display is "title (session)", as the restart names a session, or the tmux name alone.
+# cr_plain_session_lines [claude] -> cr_plain_sessions as menu lines,
+# "session<TAB>display". The display is "title (session)", as the restart names a session,
+# or the tmux name alone.
 cr_plain_session_lines() {
-  cr_plain_sessions | awk -F'\t' '{ print $1 "\t" ($2 == "" ? $1 : $2 " (" $1 ")") }'
+  cr_plain_sessions "$@" | awk -F'\t' '{ print $1 "\t" ($2 == "" ? $1 : $2 " (" $1 ")") }'
 }
 
 # _cr_tag <letter> / _cr_untag <letter>: put "<letter><TAB>" in front of each line of
@@ -2341,18 +2349,19 @@ _cr_tagged_menu() {
   fi
 }
 
-# cr_read_menu [<status> <rows>]: sets CR_MENU to the "session<TAB>display" lines of the attachable sessions,
-# CR_FOOTNOTE to the note that goes with them and CR_WARNING to cr_anchor_warning's, which
-# the pick functions show above the entries; each is empty when there is none. Falls
-# back to a raw tmux session list if abtop is unavailable. What goes wrong meanwhile (awk,
-# jq, bash itself) joins the footnote: on the terminal fzf would cover it, and the list
-# would come up short or empty without a word. One tagged stream and not two files,
-# because a full disk refuses the files, and an empty menu then looks as if no session
-# were running. The anchor is asked last: abtop takes some seconds to answer.
-# <status> and <rows> are those of a cr_session_rows the caller has just made.
+# cr_read_menu [<status> <rows>]: sets CR_MENU to the "session<TAB>display" lines of the
+# attachable sessions, CR_FOOTNOTE to the note that goes with them and CR_WARNING to
+# cr_anchor_warning's, which the pick functions show above the entries; each is empty when
+# there is none. Falls back to a raw tmux session list if abtop is unavailable. What goes
+# wrong meanwhile (awk, jq, bash itself) joins the footnote: on the terminal fzf would
+# cover it, and the list would come up short or empty without a word. One tagged stream
+# and not two files, because a full disk refuses the files, and an empty menu then looks
+# as if no session were running. The anchor is asked last: abtop takes some seconds to
+# answer. <status> and <rows> are those of a cr_session_rows the caller has just made.
 # shellcheck disable=SC2120 # the bin passes them
 cr_read_menu() {
   local all
+  CR_PENDING=""
   # The errors are collected first: written while the entries are, a full buffer ends in the
   # middle of a line and glues the next entry to it.
   all="$(_cr_tagged_menu "$@" 2> >(
@@ -2364,10 +2373,28 @@ cr_read_menu() {
   CR_WARNING="$(cr_anchor_warning)"
 }
 
+# cr_plain_label <session>: how the plain list shows it, "title (session)": for a question
+# about it, since abtop's list shows no tmux name and the plain one may be gone.
+cr_plain_label() {
+  local label
+  label="$(cr_plain_session_lines | CR_LABEL_OF="$1" awk -F'\t' '$1 "" == ENVIRON["CR_LABEL_OF"] "" { print $2; exit }')"
+  printf '%s\n' "${label:-$1}"
+}
+
+# cr_read_menu_at_once: what cr_read_menu sets, from tmux alone and so without a wait, for a
+# menu that gets the rest later (CR_PENDING, see cr_fzf_update). It holds the sessions that
+# list will hold: those that are not claude's only when there is no other.
+cr_read_menu_at_once() {
+  CR_MENU="$(cr_plain_session_lines claude)"
+  [ -n "$CR_MENU" ] || CR_MENU="$(cr_plain_session_lines)"
+  CR_FOOTNOTE="" CR_PENDING=1
+  CR_WARNING="$(cr_anchor_warning)"
+}
+
 # cr_menu_lines: cr_read_menu's lines on stdout, its warning and footnote on stderr, for
 # --list. Prints nothing when there is none of them.
 cr_menu_lines() {
-  local CR_MENU CR_FOOTNOTE CR_WARNING
+  local CR_MENU CR_FOOTNOTE CR_WARNING CR_PENDING
   # shellcheck disable=SC2119
   cr_read_menu
   [ -z "$CR_WARNING" ] || printf '%s\n' "$CR_WARNING" >&2
@@ -2384,7 +2411,8 @@ cr_shell_quote() {
 }
 
 # cr_attach_lookup <name> <status> <rows> -> cr_find_session's verdict over the live
-# sessions (stdout), as cr_session_rows returned and printed them, plus a note on stderr where the verdict alone would mislead:
+# sessions (stdout), as cr_session_rows returned and printed them, plus a note on stderr
+# where the verdict alone would mislead:
 # - "none" with abtop: the sessions running outside claude-remote, since those cannot be
 #   found here, and resuming the conversation of one as the --attach hint suggests would
 #   start a second process on it. When <name> is exactly the title of one of them the
@@ -2488,6 +2516,14 @@ cr_ensure_line() {
 cr_tmux_claude_pane_cond() {
   printf '%s\n' '#{m:*claude*,#{pane_current_command}}'
 }
+
+# The tmux format that is true in a pane that runs claude or was started by cr_launch, whose
+# session has the pid in its name: that finds a claude whose process is called otherwise
+# (the native installer names the file after its version).
+CR_OURS_COND="#{||:$(cr_tmux_claude_pane_cond),#{m:*-#{pane_pid},#{session_name}}}"
+# The same for a session: true when any pane of any of its windows is one. (Asked of a
+# session, the format above looks at its active pane only.)
+CR_OURS_SESSION_COND="#{m:*1*,#{W:#{P:$CR_OURS_COND}}}"
 
 # cr_tmux_ctrl_z_line -> the ~/.tmux.conf line installing that key binding.
 # Emitted as ONE line because that is the unit cr_ensure_line both appends and
@@ -2649,6 +2685,126 @@ cr_term_rows() {
   printf '%s\n' "$size"
 }
 
+# The entry that starts a session, below the sessions.
+CR_FZF_NEW="__NEW__"$'\t'"＋ neue Session"
+# The pane below the menu, see cr_pick_fzf.
+CR_FZF_PANE_WINDOW='default,down,33%,border-top,~1'
+
+# cr_fzf_can_update: 0 when fzf can take the details later (cr_fzf_update). That needs 0.73:
+# earlier versions lack the actions or, with them, drop the list they are handed. Asked for
+# by `every`, which came with it; an fzf that knows no such event refuses its options with
+# 2, else it answers 1, as nothing matches. A few ms.
+cr_fzf_can_update() {
+  local rc=0
+  fzf --filter=x --id-nth=1 --bind='every(9):bg-transform:true' </dev/null >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ]
+}
+
+# _cr_fzf_layout <footnote> [<note>]: sets CR_FZF_HEADER, the lines above the entries, with
+# <note> as the one below the keys, and CR_FZF_PANE, the text of the pane below them, ""
+# when there is no pane.
+_cr_fzf_layout() {
+  local footnote="$1" rows
+  # Two lines of keys: in one, an 80-column terminal cut Ctrl-T and ESC off.
+  CR_FZF_HEADER="claude-remote — Enter: attach · Ctrl-X: beenden · Ctrl-R: aktualisieren"$'\n'
+  CR_FZF_HEADER="${CR_FZF_HEADER}Ctrl-T: Server neu starten · ESC: beenden"
+  [ -z "${2:-}" ] || CR_FZF_HEADER="${CR_FZF_HEADER}"$'\n'"$2"
+  # The warning always stays in the header, next to the entries, so it counts as well.
+  [ -z "${CR_WARNING:-}" ] || CR_FZF_HEADER="${CR_FZF_HEADER}"$'\n'"${CR_WARNING}"
+  # Not by stripping all but the newlines with ${…//…/}: bash 3.2 takes seconds for that.
+  rows="$(printf '%s\n' "${CR_WARNING:+$CR_WARNING$'\n'}$footnote" | wc -l)"
+  CR_FZF_PANE=""
+  if [ -n "$footnote" ] && [ $((rows * 3)) -gt "$(cr_term_rows)" ]; then
+    CR_FZF_PANE="$footnote"
+  elif [ -n "$footnote" ]; then
+    CR_FZF_HEADER="${CR_FZF_HEADER}"$'\n'"${footnote}"
+  fi
+}
+
+# _cr_fzf_print <text>: a shell command that prints <text>, for an action of fzf. In
+# base64, so that nothing in a title is read by fzf (a parenthesis would end the action)
+# or run by the shell. Returns 1 when there is no base64 to do it.
+_cr_fzf_print() {
+  local code
+  code="$(printf '%s\n' "$1" | base64 | tr -d '\n')"
+  [ -n "$code" ] || return 1
+  printf 'printf %%s %s | base64 -d' "$code"
+}
+
+# _cr_fzf_keys: the keys of the entries on stdin, in their order, separated by tabs.
+_cr_fzf_keys() { cut -f1 | tr '\n' '\t'; }
+
+# _cr_fzf_rows: CR_MENU's entries in the places of those shown (CR_FZF_SHOWN), so that none
+# moves under the cursor, then those that are new. One that is shown but not in CR_MENU
+# keeps its line as well: marked when its session has ended, which takes a tmux that answers
+# without it, and else as it is. A session with two claudes has two entries.
+_cr_fzf_rows() {
+  local alive
+  # shellcheck disable=SC2086
+  alive="$($CR_TMUX list-sessions -F '#{session_name}' 2>/dev/null)" || alive=""
+  printf '%s\n' "$CR_MENU" | CR_FZF_ALIVE="$alive" awk -F'\t' '
+    BEGIN {
+      n = split(ENVIRON["CR_FZF_SHOWN"], shown, "\n")
+      for (i = 1; i <= n; i++) { split(shown[i], f, "\t"); key[i] = f[1]; known[f[1]] = 1 }
+      m = split(ENVIRON["CR_FZF_ALIVE"], a, "\n")
+      for (i = 1; i <= m; i++) alive[a[i]] = 1
+    }
+    $0 == "" { next }
+    $1 in known { line[$1] = ($1 in line) ? line[$1] "\n" $0 : $0; next }
+    { rest = rest $0 "\n" }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (key[i] == "") continue
+        if (key[i] in line) print line[key[i]]
+        else print shown[i] ((m == 0 || key[i] in alive) ? "" : " — beendet")
+      }
+      printf "%s", rest
+    }'
+}
+
+# cr_fzf_update: the other half of a menu that was opened with CR_PENDING. fzf runs it in
+# the background and performs the actions it prints: the header, the pane and the entries
+# as cr_read_menu has them, each in its place (_cr_fzf_rows).
+# - The entries are replaced only while no search is typed, which fzf decides when it gets
+#   here: it ranks by the text of an entry, and the details change that text, so another
+#   session would move under the cursor, or the one that was found be gone. A first letter
+#   typed in the few ms between that decision and the new list is ranked twice (measured: 12
+#   to 24 ms apart), which nobody can react to, or rarely keeps the list as it was.
+# - When entries were added, fzf is told to follow the one under the cursor (by its key,
+#   --id-nth), since `＋ neue Session` moves down then. Only then: while it looks for it, fzf
+#   drops every key, and a search being typed lost letters that way (measured).
+# - What fails here must not take the list away that is there: without entries the old ones
+#   stay, and without a way to hand anything over it returns 1 (see CR_FZF_UPDATE).
+cr_fzf_update() {
+  local rows entries header searching follow="" again="Ctrl-R versucht es erneut"
+  cr_read_menu
+  if ! rows="$(_cr_fzf_rows)" || [ -z "$rows" ]; then
+    rows="${CR_FZF_SHOWN:-$CR_MENU}"
+    [ -z "$CR_MENU" ] || CR_FOOTNOTE="(Status nicht verfügbar — $again)${CR_FOOTNOTE:+$'\n'$CR_FOOTNOTE}"
+  fi
+  entries="${rows:+$rows$'\n'}$CR_FZF_NEW"
+  if [ "$(printf '%s\n' "$entries" | _cr_fzf_keys)" != "$(printf '%s\n' "${CR_FZF_SHOWN:+$CR_FZF_SHOWN$'\n'}$CR_FZF_NEW" | _cr_fzf_keys)" ]; then
+    follow="track-current+"
+  fi
+  _cr_fzf_layout "$CR_FOOTNOTE" "Details nach Ctrl-R – beim Suchen bleibt die Liste stehen"
+  searching="$(_cr_fzf_print "$CR_FZF_HEADER")" || return 1
+  _cr_fzf_layout "$CR_FOOTNOTE"
+  header="$(_cr_fzf_print "$CR_FZF_HEADER")" || return 1
+  entries="$(_cr_fzf_print "$entries")" || return 1
+  if [ -n "$CR_FZF_PANE" ]; then
+    printf 'change-preview-window(%s)+change-preview(%s)+' "$CR_FZF_PANE_WINDOW" "$(_cr_fzf_print "$CR_FZF_PANE")"
+  fi
+  printf "transform:if [ -n \"\$FZF_QUERY\" ]; then echo 'transform-header(%s)'; else echo 'transform-header(%s)+%sreload-sync(%s)'; fi" \
+    "$searching" "$header" "$follow" "$entries"
+}
+
+# The command fzf runs for it. When that fails altogether (no bash, no base64), the header
+# must not go on speaking of a status to come: it then shows CR_FZF_FAILED. printf, since
+# the echo of macOS' sh would turn the \n into a line break.
+# shellcheck disable=SC2016 # expanded by the shell fzf runs it in
+CR_FZF_UPDATE='bash -c '\''set -uo pipefail; . "$CR_FZF_LIB" && cr_fzf_update'\'' 2>/dev/null ||
+  printf %s '\''transform-header(printf "%s\n" "$CR_FZF_FAILED")'\'
+
 # cr_pick_fzf <footnote> <menu-line>...
 # Presents the menu via fzf (interactive, uses /dev/tty), and echoes a selection
 # TOKEN on stdout: a tmux session name, __NEW__, __RELOAD__ (Ctrl-R, re-fetch the
@@ -2665,43 +2821,59 @@ cr_term_rows() {
 # on the alternate screen and reporting the mouse; so that is put back first, but only
 # where it is raw: otherwise fzf is gone properly, and leaving an alternate screen nobody
 # is on moves the cursor up, so that the menu would cover what fzf said.
-# The keys stand on two header lines: in one, an 80-column terminal cut Ctrl-T and ESC off.
+# With CR_PENDING (cr_read_menu_at_once) fzf fetches the rest itself, see cr_fzf_update.
 # Enter does nothing while the search matches no entry; fzf's own `accept` would end it
 # there without a choice, which is how ESC arrives.
 # The footnote goes into the header while it takes, together with the warning, up to a
-# third of the screen, else into a scrollable pane of that size below the menu. fzf neither scrolls nor limits a header:
-# a long one pushes every entry off the screen while Enter still picks the invisible one,
-# and its own end is cut. The pane's command prints CR_FZF_OUTSIDE, so no text of it is
-# ever parsed by a shell, and runs in sh rather than the login shell. `~1` keeps the
-# heading in place while the rest scrolls; a full page would therefore skip one row each
-# time (fzf scrolls by the pane's height, heading included), so the keys go by half pages.
+# third of the screen, else into a scrollable pane of that size below the menu. fzf
+# neither scrolls nor limits a header: a long one pushes every entry off the screen while
+# Enter still picks the invisible one, and its own end is cut. The pane's command prints
+# CR_FZF_OUTSIDE, so no text of it is ever parsed by a shell, and runs in sh rather than
+# the login shell. `~1` keeps the heading in place while the rest scrolls; a full page
+# would therefore skip one row each time (fzf scrolls by the pane's height, heading
+# included), so the keys go by half pages.
 cr_pick_fzf() {
   local footnote="$1"
   shift
-  local header="claude-remote — Enter: attach · Ctrl-X: beenden · Ctrl-R: aktualisieren"
-  header="${header}"$'\n'"Ctrl-T: Server neu starten · ESC: beenden"
+  local lines=() shown=""
+  if [ "$#" -gt 0 ]; then
+    lines=("$@")
+    shown="$(printf '%s\n' "$@")"
+  fi
+  lines+=("$CR_FZF_NEW")
+  local failed=""
+  if [ -n "${CR_PENDING:-}" ]; then
+    _cr_fzf_layout "$footnote" "Status nicht verfügbar – Ctrl-R versucht es erneut"
+    failed="$CR_FZF_HEADER"
+  fi
+  _cr_fzf_layout "$footnote" "${CR_PENDING:+Status wird geladen …}"
   local opts=(--ansi --delimiter=$'\t' --with-nth='2..' --prompt='Session> ' --reverse
-    --no-multi --expect='ctrl-r,ctrl-x,ctrl-t' --bind='enter:accept-non-empty')
-  local rows
-  # The warning always stays in the header, next to the entries, so it counts as well.
-  [ -z "${CR_WARNING:-}" ] || header="${header}"$'\n'"${CR_WARNING}"
-  # Not by stripping all but the newlines with ${…//…/}: bash 3.2 takes seconds for that.
-  rows="$(printf '%s\n' "${CR_WARNING:+$CR_WARNING$'\n'}$footnote" | wc -l)"
-  if [ -n "$footnote" ] && [ $((rows * 3)) -gt "$(cr_term_rows)" ]; then
+    --no-multi --expect='ctrl-r,ctrl-x,ctrl-t' --bind='enter:accept-non-empty'
+    --header="$CR_FZF_HEADER")
+  # Ctrl-F and Ctrl-B scroll the pane where there is one, and else move within the search as
+  # always; with CR_PENDING that shows only later.
+  if [ -n "$CR_FZF_PANE" ] || [ -n "${CR_PENDING:-}" ]; then
     # shellcheck disable=SC2016 # expanded by the pane's sh, not here
     opts+=(--preview='printf "%s\n" "$CR_FZF_OUTSIDE"'
-      --preview-window='default,down,33%,border-top,~1'
-      --preview-label=' Ctrl-F/Ctrl-B: blättern '
-      --bind='ctrl-f:preview-half-page-down,ctrl-b:preview-half-page-up')
-  elif [ -n "$footnote" ]; then
-    header="${header}"$'\n'"${footnote}"
+      --preview-window="$CR_FZF_PANE_WINDOW"
+      --preview-label=' Ctrl-F/Ctrl-B: blättern ')
   fi
-  local lines=()
-  [ "$#" -gt 0 ] && lines=("$@")
-  lines+=("__NEW__"$'\t'"＋ neue Session")
+  if [ -n "$CR_FZF_PANE" ]; then
+    opts+=(--bind='ctrl-f:preview-half-page-down,ctrl-b:preview-half-page-up')
+  elif [ -n "${CR_PENDING:-}" ]; then
+    # shellcheck disable=SC2016 # expanded by the shell fzf runs it in
+    opts+=(--preview-window=hidden
+      --bind='ctrl-f:transform([ "${FZF_PREVIEW_LINES:-0}" -gt 0 ] && echo preview-half-page-down || echo forward-char)'
+      --bind='ctrl-b:transform([ "${FZF_PREVIEW_LINES:-0}" -gt 0 ] && echo preview-half-page-up || echo backward-char)')
+  fi
+  if [ -n "${CR_PENDING:-}" ]; then
+    # Once it has followed an entry to its new line, it must not go on doing so in a search.
+    opts+=(--id-nth=1 --bind='load:untrack-current' --bind="start:bg-transform:$CR_FZF_UPDATE")
+  fi
   local out key chosen sess rc=0
   # Not through a pipe: its status could be the printf's.
-  out="$(CR_FZF_OUTSIDE="$footnote" SHELL=/bin/sh fzf "${opts[@]}" --header="$header" \
+  out="$(CR_FZF_OUTSIDE="$CR_FZF_PANE" CR_FZF_SHOWN="$shown" CR_FZF_FAILED="$failed" \
+    CR_FZF_LIB="$_CR_LIB_DIR/claude-remote-lib.sh" SHELL=/bin/sh fzf "${opts[@]}" \
     < <(printf '%s\n' "${lines[@]}"))" || rc=$?
   case $rc in
     0 | 1 | 130) ;; # chosen, nothing matches, ESC or Ctrl-C

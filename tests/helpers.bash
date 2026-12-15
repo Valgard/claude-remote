@@ -55,7 +55,16 @@ cr_setup() {
 
 cr_teardown() {
   cr_prod_teardown
-  # The -L server goes by the socket path and the tmux cr_setup recorded, never through
+  # Both always, so that a survivor of the one does not spare the other.
+  local rc=0
+  cr_end_server "${CR_SOCKET_FILE:-}_ui" || rc=1
+  cr_end_server "${CR_SOCKET_FILE:-}" || rc=1
+  return "$rc"
+}
+
+# cr_end_server <socket file>: end the server there, if there is one.
+cr_end_server() {
+  # A -L server goes by the socket path and the tmux cr_setup recorded, never through
   # CR_TMUX, which may still name a stand-in that a failed test did not restore. A server
   # that survives keeps bats' fd 3 open and hangs the run. tmux leaves its socket file
   # behind when the server exits (tmux 3.8, after kill-server and a natural exit alike),
@@ -63,18 +72,18 @@ cr_teardown() {
   # a live server's socket would leave that server out of reach of -L and -S alike, so
   # a survivor fails the test instead. A -L server started after cr_prod_setup lives
   # under that dir and went with cr_prod_teardown above.
-  [ -S "${CR_SOCKET_FILE:-}" ] || return 0
-  "$CR_REAL_TMUX" -S "$CR_SOCKET_FILE" kill-server 2>/dev/null || true
+  [ -S "$1" ] || return 0
+  "$CR_REAL_TMUX" -S "$1" kill-server 2>/dev/null || true
   local tries=0
-  while cr_socket_live "$CR_SOCKET_FILE" && [ "$tries" -lt 25 ]; do
+  while cr_socket_live "$1" && [ "$tries" -lt 25 ]; do
     sleep 0.2
     tries=$((tries + 1))
   done
-  if cr_socket_live "$CR_SOCKET_FILE"; then
-    echo "cr_teardown: a server still accepts on $CR_SOCKET_FILE; socket kept" >&2
+  if cr_socket_live "$1"; then
+    echo "cr_teardown: a server still accepts on $1; socket kept" >&2
     return 1
   fi
-  rm -f "$CR_SOCKET_FILE"
+  rm -f "$1"
 }
 
 # cr_socket_live <path>: true while a server accepts connections on <path>. A plain
@@ -241,8 +250,10 @@ cr_claude_pane() {
   ${CR_TMUX} new-session -d -s "$name" -- "${dir}/claude" 60
 }
 
-# on_terminal <command line>: run it in a pane of its own, 80x24, with this test's
-# environment, for what only a real terminal shows (fzf, the pauses). `ENDE <status>` is
+# on_terminal <command line>: run it in a pane of its own, 80x24, on a server of its own (so
+# that it is no session of the one the test is about; UI_SOCKET=$CR_SOCKET puts it
+# there; cr_teardown ends no third one), with this
+# test's environment, for what only a real terminal shows (fzf, the pauses). `ENDE <status>` is
 # the last line once it has ended. Read the pane with `screen` and `shows`, type with `keys`.
 # TMUX, TMUX_PANE and TERM stay the pane's own; the handler keeps a Ctrl-C from ending the pane.
 on_terminal() {
@@ -257,7 +268,7 @@ $1
 echo "ENDE \$?"
 exec sleep 60
 SH
-  UI_TMUX="$CR_REAL_TMUX -f /dev/null -L $CR_SOCKET"
+  UI_TMUX="$CR_REAL_TMUX -f /dev/null -L ${UI_SOCKET:-${CR_SOCKET}_ui}"
   $UI_TMUX new-session -d -s ui -x 80 -y 24 "exec /bin/bash '$BATS_TEST_TMPDIR/ui'"
 }
 screen() { $UI_TMUX capture-pane -p -t ui; }
