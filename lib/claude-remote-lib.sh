@@ -313,8 +313,8 @@ cr_launch() {
 # primary screen (e.g. the session id). Those vanish the instant claude exits:
 # tmux tears the session down and the attached client only sees "[exited]". We
 # hold the dead pane (remain-on-exit) just long enough for a pane-died hook to
-# capture the primary-screen history to a file and kill the session itself; the
-# attaching caller then drains and prints that file.
+# capture the primary-screen history to a file and close the pane, with which the
+# session ends; the attaching caller then drains and prints that file.
 
 # cr_sanitize_name <s> -> <s> with anything outside [A-Za-z0-9._-] collapsed to
 # '_', so a session name is safe both as a path segment and a tmux buffer name.
@@ -345,8 +345,9 @@ cr_exit_buf() {
 # (status N on a clean exit, signal int on Ctrl-C/kill) and the blank padding
 # capture-pane leaves, then prints what Claude
 # actually wrote — raw, no header. Session-specific on purpose: it must never
-# surface a *different* (or stale) session's leftover file, and on a plain detach
-# (session still alive, so no capture for it) it correctly shows nothing. It does
+# surface a *different* (or stale) session's leftover file. Nor is it for a session that
+# still runs (cr_attach_and_drain asks): there is a capture then if claude has ended and
+# a second pane keeps the session. It does
 # **not** delete the file: a dying session may have several clients attached
 # (e.g. the launching iTerm window AND a re-attached iPad), each of which returns
 # from `tmux attach` and drains — deleting here lets the first client win the race
@@ -377,9 +378,11 @@ cr_drain_exit_output() {
 # cr_reap_exit_files: delete capture files older than the reap grace (default 1
 # minute, override with CR_EXIT_TTL_MIN). Because cr_drain_exit_output no longer
 # deletes (so every client of a multi-client session can read the same capture),
-# files must be cleaned up here. A file older than the grace belongs to a session
-# that died long ago — the file is written at death and read by all attached
-# clients within ~a second — so removing it is safe and never races a reader.
+# files must be cleaned up here. A file older than the grace belongs to a claude
+# that ended long ago — the file is written then and read by all attached clients
+# within ~a second — so removing it is safe and never races a reader. (Where a second
+# pane keeps the session for longer than the grace, a cleanup meanwhile takes claude's
+# last output along.)
 # Called at the picker loop top, once by the wrapper and once by `--attach`.
 cr_reap_exit_files() {
   local dir
@@ -392,14 +395,23 @@ cr_reap_exit_files() {
 # cr_configure_exit_capture <session>: arm <session> so its post-exit output is
 # preserved. Sets remain-on-exit so the pane is held (not destroyed) when claude
 # exits — that both keeps the primary-screen grid AND fires pane-died — then
-# installs a 4-command pane-died hook that copies the full grid history into a
-# paste buffer (-S - -E -: the dead-pane banner repaint pushes the top line(s)
-# out of the visible area, so visible-only capture would lose them), saves it to
-# the per-session file, deletes the buffer, and kills the session. Pure tmux
-# commands (no `run-shell 'tmux …'`) so they hit THIS server's socket. Idempotent:
-# `set-hook` (no -a) replaces the hook, the appends rebuild it, so re-arming the
-# same session yields the identical 4-command hook with no accumulation. Values
-# are baked in by our shell (not tmux #{} formats) so names stay per-session.
+# installs a pane-died hook of two commands. The hook fires for every pane of the window:
+# - For claude's own pane, known by the command it was started with, as a dead pane has no
+#   pid any more, it copies the full grid history into a paste buffer (-S - -E -: the
+#   dead-pane banner repaint pushes the top line(s) out of the visible area, so
+#   visible-only capture would lose them), saves it to the per-session file and deletes the
+#   buffer. Of a second pane nothing is saved, as it would stand there as claude's last
+#   output, unless it was opened with a command that names claude itself.
+# - It closes the pane that died, and the session ends if that was its only one. Not
+#   kill-session: closing a second pane beside claude would take the running claude along.
+#   And never kill-pane without a target: that is the pane that died only while it exists;
+#   should another command have closed it meanwhile, tmux takes the active pane of some
+#   other session.
+# Pure tmux commands (no `run-shell 'tmux …'`; -C runs a tmux command, with its formats
+# expanded) so they hit THIS server's socket. Idempotent: `set-hook` (no -a) replaces the
+# hook, the append completes it, so re-arming the same session yields the identical hook
+# with no accumulation. Buffer and file are baked in by our shell (not tmux #{} formats)
+# so names stay per-session.
 cr_configure_exit_capture() {
   local session="$1" file buf
   file="$(cr_exit_file "$session")"
@@ -408,13 +420,11 @@ cr_configure_exit_capture() {
   # shellcheck disable=SC2086
   $CR_TMUX set-option -w -t "=$session:" remain-on-exit on 2>/dev/null || true
   # shellcheck disable=SC2086
-  $CR_TMUX set-hook -t "=$session:" pane-died "capture-pane -b '$buf' -S - -E -" 2>/dev/null || true
+  $CR_TMUX set-hook -t "=$session:" pane-died \
+    "if-shell -F '#{m:*claude*,#{pane_start_command}}' { capture-pane -b '$buf' -S - -E - ; save-buffer -b '$buf' '$file' ; delete-buffer -b '$buf' }" \
+    2>/dev/null || true
   # shellcheck disable=SC2086
-  $CR_TMUX set-hook -a -t "=$session:" pane-died "save-buffer -b '$buf' '$file'" 2>/dev/null || true
-  # shellcheck disable=SC2086
-  $CR_TMUX set-hook -a -t "=$session:" pane-died "delete-buffer -b '$buf'" 2>/dev/null || true
-  # shellcheck disable=SC2086
-  $CR_TMUX set-hook -a -t "=$session:" pane-died "kill-session -t '=$session'" 2>/dev/null || true
+  $CR_TMUX set-hook -a -t "=$session:" pane-died "run-shell -C \"kill-pane -t '#{hook_pane}'\"" 2>/dev/null || true
 }
 
 # cr_attach <session>: attach to <session>. Deliberately NOT exec'd — the caller
@@ -468,7 +478,10 @@ cr_attach_and_drain() {
   local session="$1" wait="$2" rc=0 said=0
   cr_attach "$session" || rc=$?
   [ "$rc" -eq 0 ] || said=1
-  if cr_drain_exit_output "$session"; then said=1; fi
+  # Only once the session is over: a detach shows nothing, also where claude has ended and a
+  # second pane keeps the session (cr_configure_exit_capture).
+  # shellcheck disable=SC2086
+  if ! $CR_TMUX has-session -t "=$session" 2>/dev/null && cr_drain_exit_output "$session"; then said=1; fi
   if [ "$said" -eq 1 ] && [ "$wait" -eq 1 ]; then cr_pause; fi
   return "$rc"
 }

@@ -161,7 +161,8 @@ teardown() { cr_teardown; }
   [[ "$output" == *"pane-died"* ]]
   [[ "$output" == *"capture-pane"* ]]
   [[ "$output" == *"save-buffer"* ]]
-  [[ "$output" == *"kill-session"* ]]
+  [[ "$output" == *"kill-pane"* ]]
+  [[ "$output" != *"kill-session"* ]] # it would take a second pane's claude along
 }
 
 @test "cr_configure_exit_capture is idempotent (hook not duplicated on re-config)" {
@@ -169,8 +170,76 @@ teardown() { cr_teardown; }
   cr_make_session work >/dev/null
   cr_configure_exit_capture work
   cr_configure_exit_capture work
-  run bash -c "$CR_TMUX show-hooks -w -t work | grep -c kill-session"
+  run bash -c "$CR_TMUX show-hooks -w -t work | grep -c kill-pane"
   [ "$output" = "1" ]
+}
+
+# --- a second pane in the same window --------------------------------------------------
+
+# two_panes: the armed session work with a second pane; their ids in $claude and $second, and
+# their pids in $claude_pid and $second_pid. Another session, other, has nothing to do with it.
+two_panes() {
+  source "${REPO_ROOT}/lib/claude-remote-lib.sh"
+  export CR_EXIT_DIR="${BATS_TEST_TMPDIR}/exit"
+  $CR_TMUX new-session -d -s other 'exec sleep 60'
+  claude_pid="$(cr_make_session work)"
+  cr_configure_exit_capture work
+  claude="$($CR_TMUX display-message -p -t =work: '#{pane_id}')"
+  second_pane
+}
+second_pane() {
+  second="$($CR_TMUX split-window -t =work: -P -F '#{pane_id}' 'echo said by the second; exec sleep 60')"
+  second_pid="$($CR_TMUX display-message -p -t "$second" '#{pane_pid}')"
+}
+panes_are() { [ "$($CR_TMUX list-panes -t =work: -F '#{pane_id}' 2>/dev/null | paste -sd' ' -)" = "$1" ]; }
+gone() { ! $CR_TMUX has-session -t =work 2>/dev/null; }
+
+@test "closing a second pane leaves the session and its claude running, whichever pane is active" {
+  two_panes
+  kill "$second_pid"
+  cr_await 5 panes_are "$claude"
+  kill -0 "$claude_pid"
+  second_pane
+  $CR_TMUX select-pane -t "$claude" # tmux must not close the active one instead
+  kill "$second_pid"
+  cr_await 5 panes_are "$claude"
+  kill -0 "$claude_pid"
+  [ ! -e "$(cr_exit_file work)" ] # what it said is not claude's last output
+}
+
+@test "when claude ends, only a second pane keeps the session" {
+  two_panes
+  kill "$claude_pid"
+  cr_await 5 panes_are "$second"
+  kill -0 "$second_pid"
+  kill "$second_pid"
+  cr_await 5 gone
+}
+
+@test "a pane that is gone before its hook has run costs no other session a pane" {
+  # kill-pane without a target would then take the active pane of another session.
+  two_panes
+  $CR_TMUX set-hook -t =work: 'pane-died[0]' "kill-pane -t $second"
+  kill "$second_pid"
+  cr_await 5 panes_are "$claude"
+  sleep 0.5 # for the rest of the hook
+  kill -0 "$claude_pid"
+  $CR_TMUX has-session -t =other
+}
+
+@test "claude's last output is shown once the session is over, not a second pane's" {
+  export FAKE_CLAUDE_EXIT_LINES='claude --resume 1234-abcd\n' FAKE_CLAUDE_EXIT_DELAY=1
+  two_panes
+  cr_await 5 panes_are "$second" # claude has ended first
+  attach_spy                     # an attach that ends as with a detach
+  run cr_attach_and_drain work 0
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] # the session goes on
+  kill "$second_pid"
+  cr_await 5 gone
+  run cr_attach_and_drain work 0
+  [[ "$output" == *"claude --resume 1234-abcd"* ]]
+  [[ "$output" != *"said by the second"* ]]
 }
 
 # --- end to end: cr_launch arms capture; the hook writes the file on exit -------

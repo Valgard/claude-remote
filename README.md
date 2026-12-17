@@ -28,7 +28,7 @@ No long-running daemon of our own. We start nothing that does not already exist.
 
 **Runtime:**
 
-- [tmux](https://github.com/tmux/tmux) `>= 3.2` (for `display-message -d` in the Ctrl+Z binding; everything else works from 3.0)
+- [tmux](https://github.com/tmux/tmux) `>= 3.2` (for `run-shell -C` in the hook that closes an ended session, and `display-message -d` in the Ctrl+Z binding)
 - [jq](https://jqlang.github.io/jq/)
 - [Claude Code](https://code.claude.com/docs) `>= 2.1.162` (for `claude agents --json` and what a waiting session waits for; before 2.1.145 the picker shows only a plain list of the tmux sessions)
 

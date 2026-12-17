@@ -174,11 +174,11 @@ names() { printf '%s\t%s\n' "$@"; }
 
 # --- the attach's status: returned for --attach, discarded by cr_launch ---------------
 
-# A tmux stand-in whose attach is refused and whose display-message names a pane pid;
-# every other subcommand succeeds silently.
+# A tmux stand-in whose attach is refused, which has no session, and whose display-message
+# names a pane pid; every other subcommand succeeds silently.
 refusing_tmux() {
   stub tmux-refuse 'case "$1" in
-  attach) exit 1 ;;
+  attach | has-session) exit 1 ;;
   display-message) echo 4242 ;;
 esac
 exit 0'
@@ -247,6 +247,7 @@ two_sessions() {
   mkdir -p "$CR_EXIT_DIR"
   source "$LIB"
   printf 'claude --resume 1234-abcd\n' >"$(cr_exit_file Projects-1)"
+  export ATTACH_ENDS=1
   run claude-remote-pick --attach ABC-123 </dev/null
   [ "$status" -eq 0 ]
   [[ "$output" == *"claude --resume 1234-abcd"* ]]

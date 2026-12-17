@@ -66,5 +66,5 @@ teardown() { cr_teardown; }
   # And the one it means is armed.
   cr_configure_exit_capture demo-12345
   [ "$($CR_TMUX show-options -wqv -t =demo-12345: remain-on-exit)" = on ]
-  $CR_TMUX show-hooks -w -t =demo-12345: | grep pane-died | grep -qE 'kill-session -t "?=demo-12345"?$'
+  $CR_TMUX show-hooks -w -t =demo-12345: | grep pane-died | grep -qE 'save-buffer .*/demo-12345"? '
 }

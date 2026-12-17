@@ -222,10 +222,11 @@ stub() {
 
 # attach_spy: a tmux that records every attach in $ATTACH_LOG instead of performing it
 # (there is no terminal to attach under `run`) and passes everything else to the test's own
-# server. The attach exits with $ATTACH_RC (default 0), standing in for a tmux that refuses.
+# server. The attach exits with $ATTACH_RC (default 0), standing in for a tmux that refuses;
+# with ATTACH_ENDS set the session ends while attached.
 attach_spy() {
   ATTACH_LOG="${BATS_TEST_TMPDIR}/attached"
-  CR_TMUX="$(stub tmux-spy "if [ \"\$1\" = attach ]; then printf '%s\n' \"\$*\" >>'$ATTACH_LOG'; exit \"\${ATTACH_RC:-0}\"; fi
+  CR_TMUX="$(stub tmux-spy "if [ \"\$1\" = attach ]; then printf '%s\n' \"\$*\" >>'$ATTACH_LOG'; [ -z \"\${ATTACH_ENDS:-}\" ] || '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' kill-session -t \"\$3\"; exit \"\${ATTACH_RC:-0}\"; fi
 exec '$CR_REAL_TMUX' -f /dev/null -L '$CR_SOCKET' \"\$@\"")"
   export CR_TMUX
 }
